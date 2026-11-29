@@ -32,9 +32,11 @@ build`).
   display name.
 - **Kimi window labels** — `Rolling · 5h` and `Weekly · 7d` instead of the raw
   `code_5h` / `code_7d` keys.
-- **Configurable JSON body ceiling** — `MAX_JSON_BODY_MB` raises the 10MB JSON
-  cap for clients that send base64 images; values outside 1..256 fall back to
-  10MB.
+- **Configurable JSON body ceiling** — the fork's `MAX_JSON_BODY_MB` (values
+  outside 1..256 silently fell back to 10MB) is retired: upstream ships the same
+  ceiling as `MAX_JSON_BODY_SIZE_MB` (whole MiB, 1..1024, an invalid value fails
+  the boot). One variable now raises the 10MB JSON cap for clients that send
+  base64 images; see the v1.9.17 sync fragment.
 - **Kimi OAuth refresh under the canonical id** — the OAuth client is registered
   for `kimi` as well as the legacy `kimi-coding`, so a migrated connection keeps
   refreshing instead of answering 401.

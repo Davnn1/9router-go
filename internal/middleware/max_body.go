@@ -17,28 +17,38 @@ import (
 // carry their own ceiling instead — see MediaMaxBodySize (#125).
 const DefaultMaxBodySize = 10 * 1024 * 1024 // 10MB
 
-// JSONBodySize returns the ceiling for JSON APIs. The default stays 10MB so a
-// container with a small memory limit does not buffer more than it can afford;
-// an operator whose clients send base64 images can raise it with
-// MAX_JSON_BODY_MB. Values outside 1..256 are ignored rather than accepted.
-func JSONBodySize() int64 {
-	raw := strings.TrimSpace(os.Getenv("MAX_JSON_BODY_MB"))
-	if raw == "" {
-		return DefaultMaxBodySize
-	}
-	mb, err := strconv.Atoi(raw)
-	if err != nil || mb < 1 || mb > 256 {
-		return DefaultMaxBodySize
-	}
-	return int64(mb) * 1024 * 1024
-}
-
 // MediaMaxBodySize caps multipart uploads. Video generation accepts clips of
 // 15-50MB and /audio/transcriptions accepts 30-60 minute recordings that can
 // exceed 100MB, so the media ceiling is a separate, deliberately larger limit
 // rather than a raised global: raising the global would let every JSON endpoint
 // buffer 128MB and reintroduce the OOM risk DefaultMaxBodySize exists to stop.
 const MediaMaxBodySize = 128 * 1024 * 1024 // 128MB
+
+// MaxJSONBodySizeEnv names the operator override for DefaultMaxBodySize, in MiB.
+const MaxJSONBodySizeEnv = "MAX_JSON_BODY_SIZE_MB"
+
+// MaxJSONBodySizeCeilingMB bounds MaxJSONBodySizeEnv. Handlers buffer the whole
+// JSON body, so each in-flight request may hold up to this much memory; the
+// ceiling keeps a typo from turning the limit into an effectively unlimited one.
+const MaxJSONBodySizeCeilingMB = 1024
+
+// JSONBodyLimitFromEnv resolves the JSON body ceiling: DefaultMaxBodySize when
+// MaxJSONBodySizeEnv is unset or empty, otherwise the configured whole number of
+// MiB. Zero, negative, non-numeric and above-ceiling values are an error rather
+// than a silent fallback, so a misconfiguration fails the boot instead of
+// running with a limit the operator did not ask for.
+func JSONBodyLimitFromEnv() (int64, error) {
+	raw := strings.TrimSpace(os.Getenv(MaxJSONBodySizeEnv))
+	if raw == "" {
+		return DefaultMaxBodySize, nil
+	}
+	mb, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || mb < 1 || mb > MaxJSONBodySizeCeilingMB {
+		return 0, fmt.Errorf("invalid %s=%q: want a whole number of MiB between 1 and %d",
+			MaxJSONBodySizeEnv, raw, MaxJSONBodySizeCeilingMB)
+	}
+	return mb << 20, nil
+}
 
 // BodyLimitRule raises the body limit for a request path suffix.
 type BodyLimitRule struct {

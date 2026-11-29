@@ -53,6 +53,9 @@ func TestAntigravityTieredModel(t *testing.T) {
 		{"model suffix beats body", "gemini-3.8-flash(low)", `{"reasoning_effort":"high"}`, "gemini-3.8-flash-low"},
 		{"direct tiered id stays", "gemini-3.8-flash-high", `{}`, "gemini-3.8-flash-high"},
 		{"argon follows effort", "gemini-4-argon", `{"reasoning_effort":"low"}`, "gemini-4-argon-low"},
+		{"carbon follows effort high", "gemini-4-carbon", `{"reasoning_effort":"high"}`, "gemini-4-carbon-high"},
+		{"carbon follows effort low", "gemini-4-carbon", `{"reasoning_effort":"low"}`, "gemini-4-carbon-low"},
+		{"carbon default high", "gemini-4-carbon", `{}`, "gemini-4-carbon-high"},
 		{"claude family follows effort", "claude-sonnet-5-5", `{"reasoning_effort":"low"}`, "claude-sonnet-5-5-low"},
 		{"unknown tier falls back to the base row", "gemini-3.8-flash", `{"reasoning_effort":"turbo"}`, "gemini-3.8-flash-medium"},
 		{"pro high resolves through its tiered row", "gemini-3.1-pro", `{"reasoning_effort":"high"}`, "gemini-pro-agent"},
@@ -69,7 +72,7 @@ func TestAntigravityVirtualFamilyTiers(t *testing.T) {
 	cases := []struct{ model, body, want string }{
 		{"gemini-4-neon(high)", `{}`, "gemini-4-neon-high"},
 		{"gemini-4-neon", `{"reasoning_effort":"low"}`, "gemini-4-neon-low"},
-		{"gemini-4-neon", `{}`, "gemini-4-neon-medium"},
+		{"gemini-4-neon", `{}`, "gemini-4-neon-high"},
 		{"gemini-4-hydrogen(high)", `{}`, "gemini-4-hydrogen-high"},
 		{"gemini-4-hydrogen", `{"reasoning_effort":"high"}`, "gemini-4-hydrogen-high"},
 		{"gemini-4-argon(high)", `{}`, "gemini-4-argon-high"},
