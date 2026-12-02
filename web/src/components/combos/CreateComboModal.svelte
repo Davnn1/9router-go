@@ -153,13 +153,7 @@
     // empty set means "thinking is on, but the provider publishes no discrete
     // levels" (Kimi highspeed twins, MiMo on some lanes). Falling through to
     // the static floor here would resurrect levels the endpoint does not take.
-    if (caps) {
-      const levels = caps.thinkingLevels ?? []
-      // A model that accepts a disable request always gets the Off choice,
-      // even when its level table lists only the enabled tiers.
-      if (caps.thinkingCanDisable && !levels.includes('none')) return ['none', ...levels]
-      return levels
-    }
+    if (caps) return caps.thinkingLevels ?? []
     return fallbackThinkingLevels(model)
   }
 
