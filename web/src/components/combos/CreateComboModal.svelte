@@ -119,7 +119,11 @@
       void api
         .getModelCaps(prefix)
         .then((res) => {
-          capsByProvider = { ...capsByProvider, [prefix]: res.caps || {} }
+          const caps = res.caps || {}
+          // An empty answer is not a cache hit: leaving the entry unset lets
+          // the next open retry instead of pinning every member to "no think".
+          if (Object.keys(caps).length === 0) return
+          capsByProvider = { ...capsByProvider, [prefix]: caps }
         })
         .catch(() => {})
         .finally(() => capsLoading.delete(prefix))
@@ -127,9 +131,16 @@
   })
 
   function capsFor(model: string): ModelCaps | undefined {
-    const prefix = model.split('/')[0]
-    if (!prefix) return undefined
-    return capsByProvider[prefix]?.[thinkingParts(model).base]
+    // The caps endpoint keys rows by the provider-local model id, while a
+    // combo member carries the provider prefix ("xmtp/mimo-v2.6-flash"). Strip
+    // exactly the first segment; an id that itself contains a slash
+    // ("tokenrouter/google/gemini-3.8-flash") keeps the rest intact.
+    const slash = model.indexOf('/')
+    if (slash <= 0) return undefined
+    const prefix = model.slice(0, slash)
+    const base = thinkingParts(model).base
+    const bare = base.startsWith(prefix + '/') ? base.slice(slash + 1) : base
+    return capsByProvider[prefix]?.[bare]
   }
 
   function thinkingLevelsFor(model: string): string[] {
