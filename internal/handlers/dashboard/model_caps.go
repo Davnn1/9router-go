@@ -47,7 +47,11 @@ type modelCaps struct {
 	ContextWindow  int      `json:"contextWindow"`
 	MaxOutput      int      `json:"maxOutput"`
 	ThinkingLevels []string `json:"thinkingLevels"`
-	Free           bool     `json:"free"`
+	// ThinkingCanDisable says the model accepts a disable request. The combo
+	// editor uses it to offer an Off choice even when the level table has no
+	// "none" entry.
+	ThinkingCanDisable bool `json:"thinkingCanDisable"`
+	Free               bool `json:"free"`
 }
 
 // HandleGetModelCaps handles GET /api/models/caps?provider=<id>.
@@ -71,13 +75,14 @@ func (h *DashboardHandler) HandleGetModelCaps(w http.ResponseWriter, r *http.Req
 	for _, model := range models {
 		detail := providers.GetCapabilitiesDetailForModel(resolved, model)
 		entry := modelCaps{
-			Vision:        detail.Vision,
-			Search:        detail.Search,
-			Reasoning:     detail.Reasoning,
-			Jailbreak:     detail.Jailbreak,
-			ContextWindow: detail.ContextWindow,
-			MaxOutput:     detail.MaxOutput,
-			Free:          isModelFree(resolved, model),
+			Vision:             detail.Vision,
+			Search:             detail.Search,
+			Reasoning:          detail.Reasoning,
+			Jailbreak:          detail.Jailbreak,
+			ContextWindow:      detail.ContextWindow,
+			MaxOutput:          detail.MaxOutput,
+			ThinkingCanDisable: detail.ThinkingCanDisable,
+			Free:               isModelFree(resolved, model),
 		}
 		if levels := providers.GetThinkingLevels(resolved, model); levels != nil {
 			entry.ThinkingLevels = levels

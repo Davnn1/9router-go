@@ -153,7 +153,13 @@
     // empty set means "thinking is on, but the provider publishes no discrete
     // levels" (Kimi highspeed twins, MiMo on some lanes). Falling through to
     // the static floor here would resurrect levels the endpoint does not take.
-    if (caps) return caps.thinkingLevels ?? []
+    if (caps) {
+      const levels = caps.thinkingLevels ?? []
+      // A model that accepts a disable request always gets the Off choice,
+      // even when its level table lists only the enabled tiers.
+      if (caps.thinkingCanDisable && !levels.includes('none')) return ['none', ...levels]
+      return levels
+    }
     return fallbackThinkingLevels(model)
   }
 
@@ -941,7 +947,7 @@
                 >
                   <option value="">Inherit (follow request)</option>
                   {#each levels as level (level)}
-                    <option value={level}>Pin: {level}</option>
+                    <option value={level}>{level === 'none' ? 'Thinking: off' : `Pin: ${level}`}</option>
                   {/each}
                   {#if thinkingLevelOf(model) && !levels.includes(thinkingLevelOf(model))}
                     <option value={thinkingLevelOf(model)}>Pin: {thinkingLevelOf(model)}</option>
