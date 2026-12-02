@@ -230,7 +230,7 @@ func hasWriter(fmt string) bool {
 	switch fmt {
 	case "openai", "openai-responses", "claude-adaptive", "claude-budget",
 		"gemini-level", "gemini-budget", "zai", "qwen", "kimi", "deepseek",
-		"minimax", "hunyuan", "step", "tokenrouter", "kiro", "commandcode":
+		"minimax", "hunyuan", "step", "tokenrouter", "kiro", "commandcode", "mimo":
 		return true
 	default:
 		return false

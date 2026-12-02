@@ -866,9 +866,9 @@ func init() {
 	providerCapabilities["opencode-go"] = map[string]Capabilities{
 		// The OpenCode Go MiMo lane takes the documented eight ef[...]
 		// including none/minimal/ultra; Xiaomi's own API cannot disable it.
-		"mimo-v2.6-flash":          {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(true)},
-		"mimo-v2.6-pro":            {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(true)},
-		"mimo-v2.6-pro-ultraspeed": {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-flash":          {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-pro":            {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-pro-ultraspeed": {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
 		"glm-5.3-flash": {
 			Vision: true, VideoInput: true, PDF: true, Reasoning: true, Tools: true,
 			ThinkingFormat: "openai", ThinkingCanDisable: new(false),
@@ -911,10 +911,24 @@ func init() {
 		"hy4-flash-free":              {Tools: true, ContextWindow: 1048576, MaxOutput: 65536},
 	}
 
+	// Xiaomi MiMo Token Plan. The reference lists none as a valid effort that
+	// disables reasoning, so the lane keeps the disable option its wire supports.
+	providerCapabilities["xmtp"] = map[string]Capabilities{
+		"mimo-v2.6-flash":          {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-pro":            {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-pro-ultraspeed": {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+	}
+
+	providerCapabilities["xiaomi-tokenplan"] = map[string]Capabilities{
+		"mimo-v2.6-flash":          {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-pro":            {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-pro-ultraspeed": {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+	}
+
 	providerCapabilities["ocg"] = map[string]Capabilities{
-		"mimo-v2.6-flash":          {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(true)},
-		"mimo-v2.6-pro":            {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(true)},
-		"mimo-v2.6-pro-ultraspeed": {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-flash":          {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-pro":            {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
+		"mimo-v2.6-pro-ultraspeed": {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
 	}
 
 	providerCapabilities["nous"] = map[string]Capabilities{
@@ -1328,7 +1342,7 @@ var patternCapabilities = []patternCapability{
 	{pattern: "*minimax-m2.5*", caps: Capabilities{Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "minimax", ThinkingCanDisable: new(false), ContextWindow: 204800, MaxOutput: 131072}},
 	{pattern: "*minimax*", caps: Capabilities{Reasoning: true, Tools: true, ThinkingFormat: "minimax", ThinkingCanDisable: new(false), ContextWindow: 200000, MaxOutput: 131072}},
 
-	{pattern: "*mimo*v2.6*", caps: Capabilities{Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(false), ContextWindow: 1048576, MaxOutput: 131072}},
+	{pattern: "*mimo*v2.6*", caps: Capabilities{Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(false), ContextWindow: 1048576, MaxOutput: 131072}},
 	{pattern: "*mimo*v2.5*", caps: Capabilities{Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(false), ContextWindow: 1048576, MaxOutput: 131072}},
 	{pattern: "*mimo*omni*", caps: Capabilities{Vision: true, AudioInput: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(false), ContextWindow: 262144, MaxOutput: 131072}},
 	{pattern: "*mimo*", caps: Capabilities{Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "deepseek", ThinkingCanDisable: new(false), ContextWindow: 262144, MaxOutput: 131072}},

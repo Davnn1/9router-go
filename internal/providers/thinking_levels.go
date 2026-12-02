@@ -52,6 +52,7 @@ var formatLevels = map[string][]string{
 	"zai":             levelOnOff,
 	"qwen":            levelBase,
 	"kimi":            levelMax,
+	"mimo":            {"none", "low", "high"},
 	"deepseek":        levelHiMax,
 	"commandcode":     levelCMDCode,
 	// Same level set: the Provider API's chat lane carries the identical
@@ -153,6 +154,10 @@ var patternThinking = []thinkingPattern{
 	{Provider: "opencode", Pattern: "*mimo*v2.6*", Levels: []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}},
 	{Provider: "opencode-go", Pattern: "*mimo*v2.6*", Levels: []string{"none", "low", "high"}},
 	{Provider: "ocg", Pattern: "*mimo*v2.6*", Levels: []string{"none", "low", "high"}},
+	// Xiaomi's own MiMo lanes document only none/low/high: minimal folds to
+	// low and xhigh/max/ultra fold to high, so the wider enum is noise.
+	{Provider: "xmtp", Pattern: "*mimo*v2.6*", Levels: []string{"none", "low", "high"}},
+	{Provider: "xiaomi-tokenplan", Pattern: "*mimo*v2.6*", Levels: []string{"none", "low", "high"}},
 	{Pattern: "*mimo*v2.6*", Levels: []string{"none", "low", "medium", "high", "xhigh"}},
 	// mimo-v2.5-pro on opencode-go rejects reasoning_effort "max" (probed live);
 	// v2.5 accepts it.

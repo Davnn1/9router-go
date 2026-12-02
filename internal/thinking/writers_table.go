@@ -33,6 +33,7 @@ var formatWriters = map[string]func(*writerCtx){
 	"zai":              writeZai,
 	"qwen":             writeQwen,
 	"deepseek":         writeDeepseek,
+	"mimo":             writeMimo,
 	"kimi":             writeKimi,
 	"minimax":          writeMinimax,
 	"hunyuan":          writeHunyuan,
@@ -329,6 +330,27 @@ func writeDeepseek(c *writerCtx) {
 		want = "high"
 	}
 	c.body["reasoning_effort"] = want
+}
+
+// writeMimo emits MiMo's documented effort vocabulary: none disables
+// reasoning, minimal folds to low, xhigh/max/ultra fold to high, and the two
+// remaining values (low, high) pass through.
+func writeMimo(c *writerCtx) {
+	if c.none {
+		c.body["reasoning_effort"] = "none"
+		return
+	}
+	lvl := ToLevel(c.eff)
+	if lvl == "" {
+		return
+	}
+	switch lvl {
+	case "minimal":
+		lvl = "low"
+	case "xhigh", "max", "ultra":
+		lvl = "high"
+	}
+	c.body["reasoning_effort"] = levelFor(lvl, c.supported)
 }
 
 func writeKimi(c *writerCtx) {
