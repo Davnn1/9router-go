@@ -25,15 +25,20 @@ func TestFetchXiaomiTokenPlanUsage(t *testing.T) {
 	defer func() { xiaomiTokenPlanBaseURL = prev }()
 
 	res := fetchXiaomiTokenPlanUsage(context.Background(), "tp-test", map[string]any{"region": "sgp"})
-	row, ok := res.quotas["lite"].(map[string]any)
+	row, ok := res.quotas["Monthly (Lite)"].(map[string]any)
 	if !ok {
 		t.Fatalf("quotas = %+v", res.quotas)
 	}
-	if row["used"] != 250.0 || row["total"] != 1000.0 || row["remaining"] != 750.0 {
+	if row["used"] != 250.0 || row["total"] != 1000.0 {
 		t.Fatalf("row = %+v", row)
 	}
-	if row["remainingPercentage"] != 75.0 {
-		t.Fatalf("percentage = %v", row["remainingPercentage"])
+	// remaining is a percentage in the dashboard contract; the credit count
+	// travels in remainingCredits.
+	if row["remaining"] != 75.0 || row["remainingPercentage"] != 75.0 {
+		t.Fatalf("percentage = %v / %v", row["remaining"], row["remainingPercentage"])
+	}
+	if row["remainingCredits"] != 750.0 {
+		t.Fatalf("remainingCredits = %v", row["remainingCredits"])
 	}
 	if row["resetAt"] != "2027-09-04T23:59:59Z" {
 		t.Fatalf("resetAt = %v", row["resetAt"])

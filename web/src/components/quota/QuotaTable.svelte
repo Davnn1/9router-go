@@ -205,7 +205,9 @@
                   ? `${fmtNum(quota.used)} used · Unlimited`
                   : isCreditBalance
                     ? `Credit balance: ${(quota.total || 0).toFixed(2)} ${quota.currency || ''}`
-                    : `${fmtNum(quota.used)} / ${(quota.total || 0) > 0 ? fmtNum(quota.total) : '∞'}`}
+                    : quota.showRemainingInLabel && (quota.total || 0) > 0
+                      ? `${fmtNum(Math.max(0, (quota.total || 0) - (quota.used || 0)))} left / ${fmtNum(quota.total)}`
+                      : `${fmtNum(quota.used)} / ${(quota.total || 0) > 0 ? fmtNum(quota.total) : '∞'}`}
               >
                 {isUnlimited
                   ? `${fmtNum(quota.used)} used · Unlimited`
@@ -213,7 +215,9 @@
                     ? `Credit: ${(quota.total || 0).toFixed(2)} ${quota.currency || ''}`
                     : isPercentageOnly
                       ? ''
-                      : `${fmtNum(quota.used)} / ${(quota.total || 0) > 0 ? fmtNum(quota.total) : '∞'}`}
+                      : quota.showRemainingInLabel && (quota.total || 0) > 0
+                        ? `${fmtNum(Math.max(0, (quota.total || 0) - (quota.used || 0)))} left / ${fmtNum(quota.total)}`
+                        : `${fmtNum(quota.used)} / ${(quota.total || 0) > 0 ? fmtNum(quota.total) : '∞'}`}
               </span>
               <span
                 class="font-medium shrink-0 {isUnlimited

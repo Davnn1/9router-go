@@ -90,22 +90,43 @@ func fetchXiaomiTokenPlanUsage(ctx context.Context, apiKey string, psd map[strin
 		resetAt = xiaomiPeriodEnd(psdStr(period, "end_at"))
 	}
 
-	label := psdStr(holder, "plan_code")
-	if label == "" {
-		label = "monthly"
-	}
+	label := xiaomiQuotaLabel(psdStr(holder, "plan_code"))
 
 	quotas := map[string]any{
 		label: map[string]any{
-			"used":                used,
-			"total":               total,
-			"remaining":           remaining,
-			"remainingPercentage": remainingPct,
-			"resetAt":             resetAt,
-			"unlimited":           false,
+			"used":  used,
+			"total": total,
+			// `remaining` is a percentage in the dashboard's quota contract;
+			// the credit count rides in remainingCredits so the table can show
+			// what is actually left instead of a 32-billion-percent label.
+			"remaining":            remainingPct,
+			"remainingPercentage":  remainingPct,
+			"remainingCredits":     remaining,
+			"showRemainingInLabel": true,
+			"resetAt":              resetAt,
+			"unlimited":            false,
 		},
 	}
 	return usageResult{plan: plan, quotas: quotas}
+}
+
+// xiaomiQuotaLabel renders the plan code as a readable window name, e.g.
+// "pro" -> "Monthly (Pro)", "lite:year" -> "Monthly (Lite Year)".
+func xiaomiQuotaLabel(code string) string {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return "Monthly"
+	}
+	parts := strings.FieldsFunc(code, func(r rune) bool {
+		return r == ':' || r == '-' || r == '_' || r == '/'
+	})
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		parts[i] = strings.ToUpper(part[:1]) + part[1:]
+	}
+	return "Monthly (" + strings.Join(parts, " ") + ")"
 }
 
 // xiaomiPeriodEnd normalizes the plan's UTC "YYYY-MM-DD HH:MM:SS" timestamp
