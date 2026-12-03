@@ -150,7 +150,7 @@ var usageSupportedProviders = []string{
 	"grok-cli", "groq", "kimi", "kimi-coding", "kiro", "minimax", "minimax-cn", "minimax-code",
 	"minimax-code-global", "ollama", "opendesign",
 	"free-pi", "freebuff", "opencode-go", "opencode-zen", "qoder", "qoder-cn", "trae",
-	"vercel-ai-gateway", "xiaomi-mimo", "zed",
+	"vercel-ai-gateway", "xiaomi-mimo", "xiaomi-tokenplan", "xmtp", "zed",
 	"zcode",
 }
 
@@ -160,7 +160,7 @@ var usageApikeyProviders = []string{
 	"clinepass", "cloudflare-ai", "codebuddy-cn", "codebuddy-intl", "commandcode", "commandcode-goat", "deeprelay", "deepseek", "gemini-web", "glm",
 	"glm-cn", "groq", "kimi", "kimi-coding", "kiro", "minimax", "minimax-cn", "ollama",
 	"free-pi", "freebuff", "opencode-go", "opencode-zen", "opendesign", "qoder", "qoder-cn",
-	"vercel-ai-gateway", "xiaomi-mimo",
+	"vercel-ai-gateway", "xiaomi-mimo", "xiaomi-tokenplan", "xmtp",
 }
 
 func strSliceContains(list []string, v string) bool {
