@@ -943,21 +943,50 @@
   )
 
   // Group the sorted rows by provider so the tracker reads as collapsible
-  // sections instead of one long flat list. Until the operator toggles a
-  // section, the first provider opens and the rest start collapsed.
+  // sections instead of one long flat list. Every section starts open, and a
+  // toggle is remembered in localStorage so a revisit keeps the layout the
+  // operator left behind instead of resetting to the first-only default.
+  const COLLAPSED_GROUPS_KEY = 'quotaCollapsedProviders'
+
+  function readCollapsedGroups(): Record<string, boolean> {
+    try {
+      const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(COLLAPSED_GROUPS_KEY)
+      if (!raw) return {}
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object') return {}
+      const out: Record<string, boolean> = {}
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === 'boolean') out[key] = value
+      }
+      return out
+    } catch {
+      return {}
+    }
+  }
+
+  function writeCollapsedGroups(next: Record<string, boolean>): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(next))
+      }
+    } catch {
+      // A blocked storage write only costs the remembered layout.
+    }
+  }
+
   let groupedConnections = $derived(groupConnectionsByProvider(sortedConnections))
-  let collapsedProviders = $state<Record<string, boolean> | null>(null)
+  let collapsedProviders = $state<Record<string, boolean>>(readCollapsedGroups())
   let groupCollapsed = $derived.by<Record<string, boolean>>(() => {
-    if (collapsedProviders !== null) return collapsedProviders
-    const initial: Record<string, boolean> = {}
-    groupedConnections.forEach((group, index) => {
-      initial[group.provider] = index !== 0
-    })
-    return initial
+    const out: Record<string, boolean> = {}
+    for (const group of groupedConnections) {
+      out[group.provider] = collapsedProviders[group.provider] === true
+    }
+    return out
   })
   function toggleProviderGroup(provider: string): void {
-    const base = groupCollapsed
-    collapsedProviders = { ...base, [provider]: !base[provider] }
+    const next = { ...collapsedProviders, [provider]: groupCollapsed[provider] !== true }
+    collapsedProviders = next
+    writeCollapsedGroups(next)
   }
 
   let hasEligibleConnections = $derived(totals.eligibleConnections > 0)
