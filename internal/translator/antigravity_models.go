@@ -39,27 +39,31 @@ var AntigravityModelSynonyms = map[string]string{
 	"gemini-4-neon-medium": "gemini-4-neon-medium",
 	"gemini-4-neon-low":    "gemini-4-neon-low",
 	// Upstream decolua/9router#24034f69 retired the gemini-3.5 family and
-	// gemini-3-flash; the default moved to the 3.8 medium tier.
-	"gemini-default":             "gemini-3.8-flash-medium",
-	"gemini-3.5-flash":           "gemini-3.8-flash-medium",
-	"gemini-3.5-flash-high":      "gemini-3.8-flash-high",
-	"gemini-3.5-flash-medium":    "gemini-3.8-flash-medium",
-	"gemini-3.5-flash-low":       "gemini-3.8-flash-low",
-	"gemini-3.5-flash-extra-low": "gemini-3.8-flash-low",
-	"gemini-3-flash-agent":       "gemini-3.8-flash-high",
-	"gemini-3-flash":             "gemini-3.8-flash-high",
+	// gemini-3-flash; the default moved to the 3.8 family, which now serves a
+	// single tiered id (the per-tier ids 404).
+	"gemini-default":             "gemini-3.8-flash-tiered",
+	"gemini-3.5-flash":           "gemini-3.8-flash-tiered",
+	"gemini-3.5-flash-high":      "gemini-3.8-flash-tiered",
+	"gemini-3.5-flash-medium":    "gemini-3.8-flash-tiered",
+	"gemini-3.5-flash-low":       "gemini-3.8-flash-tiered",
+	"gemini-3.5-flash-extra-low": "gemini-3.8-flash-tiered",
+	"gemini-3-flash-agent":       "gemini-3.8-flash-tiered",
+	"gemini-3-flash":             "gemini-3.8-flash-tiered",
 	"gemini-3.1-pro-high":        "gemini-pro-agent",
 	"gemini-3.1-pro":             "gemini-pro-agent",
 	"gemini-3-pro-high":          "gemini-pro-agent",
 	"gemini-3-pro-low":           "gemini-3.1-pro-low",
-	// 3.8 serves one backend id per tier (unlike 3.7/3.6, which share one
-	// "-tiered" id for the whole family).
-	"gemini-3.8-flash":          "gemini-3.8-flash-medium",
-	"gemini-3.8-flash-high":     "gemini-3.8-flash-high",
-	"gemini-3.8-flash-medium":   "gemini-3.8-flash-medium",
-	"gemini-3.8-flash-low":      "gemini-3.8-flash-low",
-	"gemini-3.8-flash-agent":    "gemini-3.8-flash-high",
-	"gemini-3.8-flash-thinking": "gemini-3.8-flash-high",
+	// 3.8 serves one tiered id for the whole family, like 3.7/3.6. The
+	// per-tier ids (-low/-medium/-high) answer 404; probed live 2026-12-11
+	// through the Antigravity lane: every per-tier id 404 while
+	// gemini-3.8-flash-tiered answers 200.
+	"gemini-3.8-flash":          "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-tiered":   "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-high":     "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-medium":   "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-low":      "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-agent":    "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-thinking": "gemini-3.8-flash-tiered",
 	// 3.7 flash tiered models -> backend model: gemini-3.7-flash-tiered
 	"gemini-3.7-flash":           "gemini-3.7-flash-tiered",
 	"gemini-3.7-flash-high":      "gemini-3.7-flash-tiered",
@@ -133,12 +137,13 @@ var antigravityUpstreamModelIDs = map[string]string{
 	"gemini-4-neon-high":   "gemini-4-neon-high",
 	"gemini-4-neon-medium": "gemini-4-neon-medium",
 	"gemini-4-neon-low":    "gemini-4-neon-low",
-	// The 3.8 family serves one backend id per tier. The bare catalog id is
-	// the medium tier.
-	"gemini-3.8-flash":        "gemini-3.8-flash-medium",
-	"gemini-3.8-flash-high":   "gemini-3.8-flash-high",
-	"gemini-3.8-flash-medium": "gemini-3.8-flash-medium",
-	"gemini-3.8-flash-low":    "gemini-3.8-flash-low",
+	// The 3.8 family serves one tiered id. The per-tier ids 404 (probed live
+	// 2026-12-11); gemini-3.8-flash-tiered answers 200.
+	"gemini-3.8-flash":        "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-tiered": "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-high":   "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-medium": "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-low":    "gemini-3.8-flash-tiered",
 	// 3.7 and 3.6 share one tiered backend id per family.
 	"gemini-3.7-flash":        "gemini-3.7-flash-tiered",
 	"gemini-3.7-flash-high":   "gemini-3.7-flash-tiered",
@@ -314,7 +319,6 @@ func antigravityFamilyServesTier(base, tier string) bool {
 		return true
 	}
 	tiers, ok := map[string]map[string]bool{
-		"gemini-3.8-flash":  {"low": true, "medium": true, "high": true},
 		"gemini-4-neon":     {"low": true, "medium": true, "high": true, "xhigh": true},
 		"gemini-4-hydrogen": {"low": true, "medium": true, "high": true, "xhigh": true},
 		"gemini-4-argon":    {"low": true, "medium": true, "high": true},

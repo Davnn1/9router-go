@@ -43,21 +43,23 @@ func TestAntigravityTieredModel(t *testing.T) {
 		body  string
 		want  string
 	}{
-		{"high effort", "gemini-3.8-flash", `{"reasoning_effort":"high"}`, "gemini-3.8-flash-high"},
-		{"low effort", "gemini-3.8-flash", `{"reasoning_effort":"low"}`, "gemini-3.8-flash-low"},
-		{"medium effort keeps the bare id's tier", "gemini-3.8-flash", `{"reasoning_effort":"medium"}`, "gemini-3.8-flash-medium"},
-		{"default medium when omitted", "gemini-3.8-flash", `{}`, "gemini-3.8-flash-medium"},
-		{"high via budget tokens", "gemini-3.8-flash", `{"thinking":{"budget_tokens":24576}}`, "gemini-3.8-flash-high"},
-		{"low via budget tokens", "gemini-3.8-flash", `{"thinking":{"budget_tokens":2048}}`, "gemini-3.8-flash-low"},
-		{"output_config effort", "gemini-3.8-flash", `{"output_config":{"effort":"high"}}`, "gemini-3.8-flash-high"},
-		{"model suffix beats body", "gemini-3.8-flash(low)", `{"reasoning_effort":"high"}`, "gemini-3.8-flash-low"},
-		{"direct tiered id stays", "gemini-3.8-flash-high", `{}`, "gemini-3.8-flash-high"},
+		// 3.8 serves one tiered id, so every effort resolves to the same
+		// backend id and the level travels in the request body.
+		{"high effort", "gemini-3.8-flash", `{"reasoning_effort":"high"}`, "gemini-3.8-flash-tiered"},
+		{"low effort", "gemini-3.8-flash", `{"reasoning_effort":"low"}`, "gemini-3.8-flash-tiered"},
+		{"medium effort", "gemini-3.8-flash", `{"reasoning_effort":"medium"}`, "gemini-3.8-flash-tiered"},
+		{"default when omitted", "gemini-3.8-flash", `{}`, "gemini-3.8-flash-tiered"},
+		{"high via budget tokens", "gemini-3.8-flash", `{"thinking":{"budget_tokens":24576}}`, "gemini-3.8-flash-tiered"},
+		{"low via budget tokens", "gemini-3.8-flash", `{"thinking":{"budget_tokens":2048}}`, "gemini-3.8-flash-tiered"},
+		{"output_config effort", "gemini-3.8-flash", `{"output_config":{"effort":"high"}}`, "gemini-3.8-flash-tiered"},
+		{"model suffix", "gemini-3.8-flash(low)", `{"reasoning_effort":"high"}`, "gemini-3.8-flash-tiered"},
+		{"per-tier catalog id", "gemini-3.8-flash-high", `{}`, "gemini-3.8-flash-tiered"},
 		{"argon follows effort", "gemini-4-argon", `{"reasoning_effort":"low"}`, "gemini-4-argon-low"},
 		{"carbon follows effort high", "gemini-4-carbon", `{"reasoning_effort":"high"}`, "gemini-4-carbon-high"},
 		{"carbon follows effort low", "gemini-4-carbon", `{"reasoning_effort":"low"}`, "gemini-4-carbon-low"},
 		{"carbon default high", "gemini-4-carbon", `{}`, "gemini-4-carbon-high"},
 		{"claude family follows effort", "claude-sonnet-5-5", `{"reasoning_effort":"low"}`, "claude-sonnet-5-5-low"},
-		{"unknown tier falls back to the base row", "gemini-3.8-flash", `{"reasoning_effort":"turbo"}`, "gemini-3.8-flash-medium"},
+		{"unknown tier keeps the family", "gemini-3.8-flash", `{"reasoning_effort":"turbo"}`, "gemini-3.8-flash-tiered"},
 		{"pro high resolves through its tiered row", "gemini-3.1-pro", `{"reasoning_effort":"high"}`, "gemini-pro-agent"},
 		{"medium pro keeps the plain synonym mapping", "gemini-3.1-pro", `{"reasoning_effort":"medium"}`, "gemini-pro-agent"},
 	}
