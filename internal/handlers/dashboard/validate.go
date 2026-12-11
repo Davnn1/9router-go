@@ -469,14 +469,14 @@ func validateProviderKey(ctx context.Context, provider string, cfg providers.Pro
 			return validateGeminiWeb(ctx, apiKey)
 		}
 		if provider == "opencode" || provider == "opencode-go" {
-			return validateOpencode(ctx, cfg, psd, apiKey)
+			return validateOpencode(ctx, provider, cfg, psd, apiKey)
 		}
 		return validateOutcome{valid: true, supported: true}
 	}
 
 	switch provider {
 	case "opencode", "opencode-go":
-		return validateOpencode(ctx, cfg, psd, apiKey)
+		return validateOpencode(ctx, provider, cfg, psd, apiKey)
 	case "cloudflare-ai":
 		return validateCloudflareAI(ctx, cfg, apiKey, psd)
 	case "azure":
@@ -791,8 +791,14 @@ func validateAzure(ctx context.Context, apiKey string, psd map[string]any) valid
 	return out
 }
 
-func validateOpencode(ctx context.Context, cfg providers.ProviderConfig, psd map[string]any, apiKey string) validateOutcome {
+func validateOpencode(ctx context.Context, provider string, cfg providers.ProviderConfig, psd map[string]any, apiKey string) validateOutcome {
+	// The free lane validates with a free id; the Go plan refuses those
+	// outright ("Model ... isn't included in OpenCode Go"), so its probe has
+	// to use a model the subscription actually serves.
 	model := "deepseek-v4.1-flash-free"
+	if provider == "opencode-go" {
+		model = "mimo-v2.6-flash"
+	}
 	if psd != nil {
 		if m, ok := psd["defaultModel"].(string); ok && strings.TrimSpace(m) != "" {
 			model = strings.TrimSpace(m)
