@@ -107,56 +107,178 @@ func validateAzure(ctx context.Context, apiKey string, psd map[string]any) valid
 }
 
 func validateOpencode(ctx context.Context, provider string, cfg providers.ProviderConfig, psd map[string]any, apiKey string) validateOutcome {
-	// The free lane validates with a free id; the Go plan refuses those
-	// outright ("Model ... isn't included in OpenCode Go"), so its probe has
-	// to use a model the subscription actually serves.
-	model := "deepseek-v4.1-flash-free"
-	if provider == "opencode-go" {
-		model = "mimo-v2.6-flash"
+	// A key check is a question about the key, not about one model. Read the
+	// provider's own catalogue first: a 200 there proves the key without
+	// picking a model at all, which is the only answer that cannot go stale
+	// when the catalogue rotates (upstream hardcoded a free-tier id and the Go
+	// lane refused it).
+	if out, decided := validateOpencodeCatalog(ctx, provider, cfg, psd, apiKey); decided {
+		return out
 	}
-	if psd != nil {
-		if m, ok := psd["defaultModel"].(string); ok && strings.TrimSpace(m) != "" {
-			model = strings.TrimSpace(m)
-		} else if m, ok := psd["assignedModel"].(string); ok && strings.TrimSpace(m) != "" {
-			model = strings.TrimSpace(m)
+
+	// The catalogue was unreachable or refused the request shape, not the key.
+	// Fall back to chat with deterministic candidates: the operator's pinned
+	// model, then the lane's served ids. A model-scoped refusal advances to the
+	// next candidate; only an authentication failure stops the loop.
+	last := validateOutcome{supported: true, message: "Invalid API key"}
+	for _, model := range opencodeProbeModels(provider, psd) {
+		out, authFailure := validateOpencodeChat(ctx, cfg, apiKey, model)
+		if out.valid {
+			return out
+		}
+		last = out
+		if authFailure {
+			return out
 		}
 	}
-	model = strings.TrimPrefix(model, "oc/")
-	model = strings.TrimPrefix(model, "opencode/")
+	return last
+}
 
+// validateOpencodeCatalog probes GET /models with the connection's identity.
+// decided is false when the catalogue itself is unusable (network, 404, 405,
+// 5xx), which is the caller's cue to fall back to a chat probe.
+func validateOpencodeCatalog(ctx context.Context, provider string, cfg providers.ProviderConfig, psd map[string]any, apiKey string) (validateOutcome, bool) {
+	for _, url := range opencodeCatalogURLs(provider, cfg, psd) {
+		status, body, err := validateProbeDo(ctx, http.MethodGet, url, opencodeProbeHeaders(apiKey, false), nil)
+		if err != nil {
+			continue
+		}
+		switch {
+		case status == http.StatusOK:
+			return validateOutcome{valid: true, supported: true}, true
+		case status == http.StatusUnauthorized:
+			return validateOutcome{supported: true, message: "Invalid API key"}, true
+		case status == http.StatusTooManyRequests:
+			// The key was accepted; the account is only rate limited.
+			return validateOutcome{valid: true, supported: true}, true
+		case status == http.StatusForbidden || status == http.StatusUnavailableForLegalReasons:
+			if opencodeIdentityRefusal(body) {
+				return validateOutcome{supported: true, message: fmt.Sprintf("OpenCode refused this client's identity (%d); the API key was not rejected", status)}, true
+			}
+			return validateOutcome{supported: true, message: "Invalid API key"}, true
+		}
+		// 404/405/5xx: this catalogue URL is not the one this lane serves.
+	}
+	return validateOutcome{}, false
+}
+
+// opencodeCatalogURLs lists the catalogue endpoints worth probing, most
+// authoritative first. The test lane (/zen/v1) accepts a Go subscription key
+// even though inference for that plan lives on /inference/go, so it is probed
+// before the inference base.
+func opencodeCatalogURLs(provider string, cfg providers.ProviderConfig, psd map[string]any) []string {
+	var urls []string
+	if psd != nil {
+		if m, ok := psd["modelsUrl"].(string); ok && strings.TrimSpace(m) != "" {
+			urls = append(urls, strings.TrimSpace(m))
+		}
+	}
+	urls = append(urls, "https://opencode.ai/zen/v1/models")
+	base := strings.TrimSuffix(strings.TrimSpace(cfg.BaseURL), "/")
+	base = strings.TrimSuffix(base, "/chat/completions")
+	if base != "" {
+		urls = append(urls, base+"/models")
+	}
+	seen := map[string]bool{}
+	out := urls[:0]
+	for _, u := range urls {
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	return out
+}
+
+// opencodeProbeModels is the deterministic chat fallback order.
+func opencodeProbeModels(provider string, psd map[string]any) []string {
+	var models []string
+	if psd != nil {
+		for _, key := range []string{"defaultModel", "assignedModel"} {
+			if m, ok := psd[key].(string); ok && strings.TrimSpace(m) != "" {
+				models = append(models, strings.TrimSpace(m))
+			}
+		}
+	}
+	if provider == "opencode-go" {
+		models = append(models, "mimo-v2.6-flash", "glm-5.3-flash", "deepseek-flash")
+	} else {
+		models = append(models, "deepseek-v4.1-flash-free")
+	}
+	seen := map[string]bool{}
+	out := models[:0]
+	for _, raw := range models {
+		m := strings.TrimPrefix(strings.TrimPrefix(raw, "oc/"), "opencode/")
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+// validateOpencodeChat sends one minimal chat request. authFailure reports a
+// rejection that another model cannot fix.
+func validateOpencodeChat(ctx context.Context, cfg providers.ProviderConfig, apiKey, model string) (validateOutcome, bool) {
 	payload, _ := json.Marshal(map[string]any{
 		"model":      model,
 		"messages":   []map[string]string{{"role": "user", "content": probeMessageContent}},
 		"stream":     true,
 		"max_tokens": 1,
 	})
-	authKey := apiKey
-	if strings.TrimSpace(authKey) == "" {
-		authKey = "public"
-	}
-	sum := sha256.Sum256([]byte(apiKey))
-	sessionID := "validate-" + hex.EncodeToString(sum[:])[:16]
-	headers := map[string]string{
-		"Authorization":      "Bearer " + authKey,
-		"x-opencode-client":  "cli",
-		"x-opencode-session": sessionID,
-		"User-Agent":         "opencode/latest/2.1.4/cli",
-		"Content-Type":       "application/json",
-	}
 	url := strings.TrimSpace(cfg.BaseURL)
 	if url == "" {
 		url = "https://opencode.ai/inference/openai/v1/chat/completions"
 	}
-	status, body, err := validateProbeDo(ctx, http.MethodPost, url, headers, payload)
+	status, body, err := validateProbeDo(ctx, http.MethodPost, url, opencodeProbeHeaders(apiKey, true), payload)
 	if err != nil {
-		return validateOutcome{supported: true, message: err.Error()}
+		return validateOutcome{supported: true, message: err.Error()}, false
 	}
-	if status == http.StatusOK {
-		return validateOutcome{valid: true, supported: true}
+	if status == http.StatusOK || status == http.StatusTooManyRequests {
+		return validateOutcome{valid: true, supported: true}, false
 	}
-
 	errMsg := probeProviderErrorMessage(body, fmt.Sprintf("OpenCode API error (%d)", status))
-	return validateOutcome{valid: false, supported: true, message: errMsg}
+	lower := strings.ToLower(errMsg)
+	modelScoped := strings.Contains(lower, "model") || strings.Contains(lower, "not included") || strings.Contains(lower, "isn't included")
+	authFailure := (status == http.StatusUnauthorized || status == http.StatusForbidden) && !modelScoped
+	return validateOutcome{supported: true, message: errMsg}, authFailure
+}
+
+// opencodeProbeHeaders carries the discovery CLI identity OpenCode expects on
+// both the catalogue and the chat lane.
+func opencodeProbeHeaders(apiKey string, jsonBody bool) map[string]string {
+	authKey := strings.TrimSpace(apiKey)
+	if authKey == "" {
+		authKey = "public"
+	}
+	sum := sha256.Sum256([]byte(apiKey))
+	headers := map[string]string{
+		"Accept":             "application/json",
+		"Authorization":      "Bearer " + authKey,
+		"x-api-key":          authKey,
+		"x-opencode-client":  "cli",
+		"x-opencode-session": "validate-" + hex.EncodeToString(sum[:])[:16],
+		"User-Agent":         "opencode/latest/2.1.4/cli",
+	}
+	if jsonBody {
+		headers["Content-Type"] = "application/json"
+	}
+	return headers
+}
+
+// opencodeIdentityRefusal reports the 403/451 bodies that refuse the client
+// identity or the request shape rather than the key.
+func opencodeIdentityRefusal(body []byte) bool {
+	lower := strings.ToLower(string(body))
+	for _, marker := range []string{"freetier", "free tier", "free-tier", "geo", "region", "blocked", "cloudflare"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateOllamaLocal(ctx context.Context, psd map[string]any) validateOutcome {

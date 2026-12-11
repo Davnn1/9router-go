@@ -907,18 +907,30 @@ func TestHandleValidateProvider_RuncrateInvalidKey(t *testing.T) {
 }
 
 func TestHandleValidateProvider_OpencodeSuccess(t *testing.T) {
+	// The catalogue lane is not served here, so the probe falls back to the
+	// chat request this test pins.
 	calls := withProbeStub(t, func(call int, p capturedProbe) (int, []byte, error) {
-		return http.StatusOK, []byte(`data: {"choices":[{"delta":{"content":"Hello!"}}]}\n\n`), nil
+		if p.method == http.MethodGet {
+			return http.StatusNotFound, nil, nil
+		}
+		return http.StatusOK, []byte(`data: {"choices":[{"delta":{"content":"Hello!"}}]}`), nil
 	})
 
 	rec, out := postValidate(t, `{"provider":"opencode"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
 	}
-	if len(*calls) != 1 {
-		t.Fatalf("expected 1 probe, got %d", len(*calls))
+	var chat *capturedProbe
+	for i := range *calls {
+		if (*calls)[i].method == http.MethodPost {
+			chat = &(*calls)[i]
+			break
+		}
 	}
-	p := (*calls)[0]
+	if chat == nil {
+		t.Fatalf("expected a chat probe, got %+v", *calls)
+	}
+	p := *chat
 	if p.url != "https://opencode.ai/inference/openai/v1/chat/completions" {
 		t.Errorf("unexpected probe url %s", p.url)
 	}
@@ -956,7 +968,10 @@ func TestHandleValidateProvider_OpencodeGoSendsSessionHeader(t *testing.T) {
 	}
 }
 
-func TestHandleValidateProvider_OpencodeQuotaLimit(t *testing.T) {
+func TestHandleValidateProvider_OpencodeQuotaLimitIsNotAKeyFailure(t *testing.T) {
+	// A 429 means the credential was accepted and the account is only rate
+	// limited. Reporting it as an invalid key sent operators chasing a key
+	// that was never the problem.
 	errMsg := "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"
 	withProbeStub(t, func(call int, p capturedProbe) (int, []byte, error) {
 		return http.StatusTooManyRequests, []byte(`{"error":{"message":"` + errMsg + `","type":"FreeUsageLimitError"},"type":"error"}`), nil
@@ -966,11 +981,8 @@ func TestHandleValidateProvider_OpencodeQuotaLimit(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
 	}
-	if out["valid"] != false {
-		t.Errorf("expected valid=false, got %v", out["valid"])
-	}
-	if out["error"] != errMsg {
-		t.Errorf("expected error %q, got %q", errMsg, out["error"])
+	if out["valid"] != true {
+		t.Errorf("expected valid=true for a rate-limited key, got %v", out["valid"])
 	}
 }
 

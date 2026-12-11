@@ -629,7 +629,7 @@ func TestTestConnection_NousOAuthUsesMintedAPIKey(t *testing.T) {
 	}
 }
 
-func TestTestConnection_OpencodeQuotaLimit(t *testing.T) {
+func TestTestConnection_OpencodeQuotaLimitIsNotAKeyFailure(t *testing.T) {
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
 
@@ -638,6 +638,8 @@ func TestTestConnection_OpencodeQuotaLimit(t *testing.T) {
 		t.Fatalf("create connection: %v", err)
 	}
 
+	// A 429 accepts the credential and refuses capacity; the key itself is not
+	// the problem, so the check must not report it as invalid.
 	errMsg := "Free usage limit reached. Free models work in OpenCode"
 	withProbeStub(t, func(call int, p capturedProbe) (int, []byte, error) {
 		return http.StatusTooManyRequests, []byte(`{"error":{"message":"` + errMsg + `","type":"FreeUsageLimitError"}}`), nil
@@ -647,11 +649,8 @@ func TestTestConnection_OpencodeQuotaLimit(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("expected 200, got %d", status)
 	}
-	if body["valid"] != false {
-		t.Errorf("expected valid=false, got %v", body["valid"])
-	}
-	if body["error"] != errMsg {
-		t.Errorf("expected error %q, got %q", errMsg, body["error"])
+	if body["valid"] != true {
+		t.Errorf("expected valid=true for a rate-limited key, got %v", body["valid"])
 	}
 }
 
