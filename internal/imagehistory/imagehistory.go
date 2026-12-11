@@ -109,7 +109,14 @@ func stripContent(value any) bool {
 			continue
 		}
 		switch stringOf(m["type"]) {
-		case "image_url", "image", "input_image":
+		case "input_image":
+			// Responses parts have their own text type: `input_text`. A bare
+			// `text` part is not a valid Responses content block, so a native
+			// Responses upstream rejects the marker and the translator's
+			// default branch forwards it unchanged.
+			blocks[i] = map[string]any{"type": "input_text", "text": omitted}
+			changed = true
+		case "image_url", "image":
 			blocks[i] = map[string]any{"type": "text", "text": omitted}
 			changed = true
 		}

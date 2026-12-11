@@ -80,6 +80,12 @@ var ProviderAliasMap = map[string]string{
 	"kc":             "kilocode",
 	"ki":             "kenari",
 	"km":             "kimi",
+	// The catalog merged the legacy kimi-coding entry into kimi; the registry
+	// keeps the old id only so stored rows can be rewritten (Hidden, no card).
+	// Combo members and provider-scoped settings written under the legacy id
+	// would otherwise resolve to a provider that has no connections left after
+	// MigrateLegacyProviderIDs runs, so the member is skipped mid-fallback.
+	"kimi-coding": "kimi",
 	"kr":             "kiro",
 	"mimo":           "xiaomi-mimo",
 	"mm":             "minimax",
