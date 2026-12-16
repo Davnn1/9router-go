@@ -176,6 +176,7 @@ func fetchAntigravityDashboardUsage(ctx context.Context, accessToken, projectID 
 	// own resetTime. Prefer them: per-model rows are projections and read as
 	// 100%-remaining noise on free-tier accounts.
 	if summary := fetchAntigravityDashboardWeekly(ctx, accessToken, pid); len(summary) > 0 {
+		antigravityReconcileSummaryWithModels(ctx, accessToken, pid, sub, summary)
 		return usageResult{plan: plan, quotas: summary, extra: extra}
 	}
 	headers := antigravityDashboardHeaders(accessToken)
@@ -358,6 +359,112 @@ func fetchAntigravityDashboardWeekly(ctx context.Context, accessToken, projectID
 	return result
 }
 
+// antigravityReconcileSummaryWithModels mirrors the upstream exhaustion
+// reconcile on a summary-only response: a weekly bucket that has no separate
+// 5h session bucket is zeroed when every model of that family is exhausted.
+// Only fetched when such a weekly-only bucket exists, so free-tier and
+// full-summary accounts still avoid the per-model projection noise.
+func antigravityReconcileSummaryWithModels(ctx context.Context, accessToken, projectID string, sub antigravitySubInfo, summary map[string]any) {
+	if sub.paidTierID == "" || sub.paidTierID == "free-tier" {
+		return
+	}
+	hasBucket := func(k string) bool {
+		_, ok := summary[k]
+		return ok
+	}
+	if hasBucket("gemini_session") &&
+		(hasBucket("gemini_argon_session") || hasBucket("argon_session")) &&
+		(hasBucket("gemini_neon_session") || hasBucket("neon_session")) &&
+		hasBucket("claude_gpt_session") {
+		return
+	}
+	reqBody := map[string]any{}
+	if projectID != "" {
+		reqBody["project"] = projectID
+	}
+	status, body, err := usagePost(ctx, antigravityDailyBaseURL+"/v1internal:fetchAvailableModels", reqBody, antigravityDashboardHeaders(accessToken))
+	if err != nil || status < 200 || status >= 300 {
+		return
+	}
+	models, _ := body["models"].(map[string]any)
+	quotas := map[string]any{}
+	for modelKey, infoRaw := range models {
+		info, _ := infoRaw.(map[string]any)
+		if info == nil {
+			continue
+		}
+		qi, _ := info["quotaInfo"].(map[string]any)
+		if qi == nil {
+			continue
+		}
+		if internal, _ := info["isInternal"].(bool); internal || !antigravityImportantModels[modelKey] {
+			continue
+		}
+		frac := math.Max(0, math.Min(1, usageNum(qi["remainingFraction"], 0)))
+		quotas[modelKey] = map[string]any{
+			"remainingPercentage": math.Round(frac * 100),
+			"resetAt":             usageResetTime(qi["resetTime"]),
+		}
+	}
+	if !hasBucket("gemini_session") {
+		antigravityReconcileFamily(quotas, "gemini-", "image", summary["gemini_weekly"])
+	}
+	if !hasBucket("gemini_argon_session") && !hasBucket("argon_session") {
+		antigravityReconcileFamily(quotas, "gemini-4-argon", "", summary["gemini_argon_weekly"])
+		antigravityReconcileFamily(quotas, "gemini-4-argon", "", summary["argon_weekly"])
+	}
+	if !hasBucket("gemini_neon_session") && !hasBucket("neon_session") {
+		antigravityReconcileFamily(quotas, "gemini-4-neon", "", summary["gemini_neon_weekly"])
+		antigravityReconcileFamily(quotas, "gemini-4-neon", "", summary["neon_weekly"])
+	}
+	if !hasBucket("claude_gpt_session") {
+		antigravityReconcileFamily(quotas, "claude-", "", summary["claude_gpt_weekly"])
+	}
+}
+
+// antigravityReconcileFamily mirrors the upstream reconcile: when every model of
+// a family is exhausted, the weekly summary bucket is zeroed too.
+func antigravityReconcileFamily(quotas map[string]any, prefix, exclude string, wqRaw any) {
+	wq, _ := wqRaw.(map[string]any)
+	if wq == nil {
+		return
+	}
+	var family []map[string]any
+	var maxReset string
+	for k, v := range quotas {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if exclude != "" && strings.Contains(k, exclude) {
+			continue
+		}
+		m, _ := v.(map[string]any)
+		if m == nil {
+			continue
+		}
+		family = append(family, m)
+		if rs, _ := m["resetAt"].(string); rs > maxReset {
+			maxReset = rs
+		}
+	}
+	if len(family) == 0 {
+		return
+	}
+	for _, m := range family {
+		if p, _ := m["remainingPercentage"].(float64); p != 0 {
+			return
+		}
+	}
+	if pct, _ := wq["remainingPercentage"].(float64); pct > 0 {
+		total, _ := wq["total"].(float64)
+		wq["used"] = total
+		wq["remainingPercentage"] = 0.0
+		if maxReset != "" {
+			wq["resetAt"] = maxReset
+		}
+	}
+}
+
 // antigravityProjectID mirrors chat.extractProjectID (unexported there):
 // cloudaicompanionProject arrives as a string id or an {id} object.
 func antigravityProjectID(val any) string {
@@ -371,4 +478,3 @@ func antigravityProjectID(val any) string {
 	}
 	return ""
 }
-
