@@ -165,12 +165,13 @@ func (h *DashboardHandler) customModelCaps(provider, resolved string, staticMode
 		// row that positively says reasoning=false would swallow the
 		// operator's own declaration for this exact endpoint.
 		entry := modelCaps{
-			Vision:        detail.Vision || cm.Caps["vision"],
-			Search:        detail.Search || cm.Caps["search"],
-			Reasoning:     detail.Reasoning || cm.Caps["reasoning"],
-			Jailbreak:     detail.Jailbreak || cm.Caps["jailbreak"] || cm.Caps["uncensored"] || cm.Caps["unrestricted"],
-			ContextWindow: detail.ContextWindow,
-			MaxOutput:     detail.MaxOutput,
+			Vision:             detail.Vision || cm.Caps["vision"],
+			Search:             detail.Search || cm.Caps["search"],
+			Reasoning:          detail.Reasoning || cm.Caps["reasoning"],
+			Jailbreak:          detail.Jailbreak || cm.Caps["jailbreak"] || cm.Caps["uncensored"] || cm.Caps["unrestricted"],
+			ContextWindow:      detail.ContextWindow,
+			MaxOutput:          detail.MaxOutput,
+			ThinkingCanDisable: detail.ThinkingCanDisable,
 			// A provider-owned free flag is the only way a free Qoder model
 			// can earn a badge: its opaque id carries no -free suffix and it
 			// has no price row, so the generic heuristic cannot see it.
@@ -196,6 +197,7 @@ func mergeDeclaredCaps(catalog, declared modelCaps) modelCaps {
 	out.Search = catalog.Search || declared.Search
 	out.Reasoning = catalog.Reasoning || declared.Reasoning
 	out.Jailbreak = catalog.Jailbreak || declared.Jailbreak
+	out.ThinkingCanDisable = catalog.ThinkingCanDisable || declared.ThinkingCanDisable
 	out.Free = catalog.Free || declared.Free
 	if len(declared.ThinkingLevels) > 0 {
 		out.ThinkingLevels = declared.ThinkingLevels

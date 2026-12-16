@@ -33,10 +33,11 @@ func TestOpencodeMimoCapabilities(t *testing.T) {
 	if caps.ContextWindow != 1048576 || caps.MaxOutput != 131072 {
 		t.Errorf("limits = %d/%d, want 1048576/131072", caps.ContextWindow, caps.MaxOutput)
 	}
-	// The lane override must not leak into Xiaomi's own API shape.
+	// Xiaomi's own MiMo 2.6 model uses the same documented effort vocabulary
+	// (via the unqualified pattern) instead of the OpenAI lane override.
 	xcaps := providers.GetCapabilitiesForModel("xiaomi", "mimo-v2.6-flash")
-	if xcaps.ThinkingFormat != "deepseek" {
-		t.Errorf("xiaomi mimo format = %q, want deepseek", xcaps.ThinkingFormat)
+	if xcaps.ThinkingFormat != "mimo" {
+		t.Errorf("xiaomi mimo format = %q, want mimo", xcaps.ThinkingFormat)
 	}
 }
 

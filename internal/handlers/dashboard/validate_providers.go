@@ -261,7 +261,7 @@ func opencodeProbeHeaders(apiKey string, jsonBody bool) map[string]string {
 		"x-api-key":          authKey,
 		"x-opencode-client":  "cli",
 		"x-opencode-session": "validate-" + hex.EncodeToString(sum[:])[:16],
-		"User-Agent":         "opencode/latest/2.1.4/cli",
+		"User-Agent":         "opencode/latest/2.5.1/cli",
 	}
 	if jsonBody {
 		headers["Content-Type"] = "application/json"

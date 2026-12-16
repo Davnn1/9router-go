@@ -372,10 +372,11 @@ func antigravityReconcileSummaryWithModels(ctx context.Context, accessToken, pro
 		_, ok := summary[k]
 		return ok
 	}
-	if hasBucket("gemini_session") &&
-		(hasBucket("gemini_argon_session") || hasBucket("argon_session")) &&
-		(hasBucket("gemini_neon_session") || hasBucket("neon_session")) &&
-		hasBucket("claude_gpt_session") {
+	needsReconcile := (hasBucket("gemini_weekly") && !hasBucket("gemini_session")) ||
+		((hasBucket("gemini_argon_weekly") || hasBucket("argon_weekly")) && !hasBucket("gemini_argon_session") && !hasBucket("argon_session")) ||
+		((hasBucket("gemini_neon_weekly") || hasBucket("neon_weekly")) && !hasBucket("gemini_neon_session") && !hasBucket("neon_session")) ||
+		(hasBucket("claude_gpt_weekly") && !hasBucket("claude_gpt_session"))
+	if !needsReconcile {
 		return
 	}
 	reqBody := map[string]any{}
