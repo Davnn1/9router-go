@@ -766,6 +766,33 @@ func init() {
 		"mimo-v2.6-pro-ultraspeed": {Vision: true, AudioInput: true, VideoInput: true, Reasoning: true, Tools: true, ThinkingFormat: "mimo", ThinkingCanDisable: new(true)},
 	}
 
+	// OpenKodo publishes per-model reasoning efforts in its /v1/models catalogue
+	// (probed 2026-12-17). Rows carry the OpenAI effort wire, so the picker and
+	// the writer follow the same vocabulary the catalogue advertises.
+	providerCapabilities["openkodo"] = map[string]Capabilities{
+		"claude-fable-5-2":            {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 128000},
+		"claude-sonnet-5-5":           {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 64000},
+		"muse-ember-1.1":              {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1048576, MaxOutput: 524288},
+		"claude-opus-5-5":             {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 64000},
+		"deepseek-v4.1-flash-1017":    {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(true), ContextWindow: 1000000, MaxOutput: 65536},
+		"deepseek-v4.1-flash-1214":    {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(true), ContextWindow: 1000000, MaxOutput: 65536},
+		"deepseek-v4.1-flash-economy": {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(true), ContextWindow: 1000000, MaxOutput: 65536},
+		"claude-haiku-5-5":            {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 64000},
+		"deepseek-v4-pro-0813":        {Vision: false, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(true), ContextWindow: 1000000, MaxOutput: 131072},
+		"gpt-6.2-sol":                 {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1052672, MaxOutput: 128000},
+		"gpt-6.3-astra":               {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1052672, MaxOutput: 128000},
+		"gpt-6.2-astra":               {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1052672, MaxOutput: 128000},
+		"glm-5.3":                     {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 131072},
+		"MiniMax-M4":                  {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 131072},
+		"glm-5.3-flash":               {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 131072},
+		"hy4-flash":                   {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 131072},
+		"hy4":                         {Vision: false, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1000000, MaxOutput: 65536},
+		"gpt-6.1-terra":               {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1050000, MaxOutput: 128000},
+		"gpt-6-luna":                  {Vision: true, Reasoning: true, Tools: true, ThinkingFormat: "openai", ThinkingCanDisable: new(false), ContextWindow: 1050000, MaxOutput: 128000},
+	}
+
+	providerCapabilities["okdo"] = providerCapabilities["openkodo"]
+
 	providerCapabilities["nous"] = map[string]Capabilities{
 		"meituan/longcat-2.0:free":         {Tools: true, Reasoning: true, ThinkingFormat: "nous", ContextWindow: 1048756, MaxOutput: 262144},
 		"meituan/longcat-2.5-preview:free": {Tools: true, Vision: true, Reasoning: true, ThinkingFormat: "nous", ContextWindow: 1048576, MaxOutput: 131072},

@@ -87,9 +87,9 @@ var ProviderAliasMap = map[string]string{
 	// would otherwise resolve to a provider that has no connections left after
 	// MigrateLegacyProviderIDs runs, so the member is skipped mid-fallback.
 	"kimi-coding": "kimi",
-	"kr":             "kiro",
-	"mimo":           "xiaomi-mimo",
-	"mm":             "minimax",
+	"kr":          "kiro",
+	"mimo":        "xiaomi-mimo",
+	"mm":          "minimax",
 	// MiniMax Code (mcode). Upstream publishes the China entry as "mm", which
 	// this table already carries for the API-key `minimax` provider and which
 	// therefore keeps resolving there; `mmc` is the unambiguous prefix for the
@@ -118,6 +118,7 @@ var ProviderAliasMap = map[string]string{
 	"od":             "opendesign",
 	"oc":             "opencode",
 	"ocg":            "opencode-go",
+	"okdo":           "openkodo",
 	"ocz":            "opencode-zen",
 	"or":             "openrouter",
 	"pa":             "perplexity-agent",

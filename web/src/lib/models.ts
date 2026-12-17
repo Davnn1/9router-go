@@ -112,6 +112,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "openai": "openai",
   "opendesign": "od",
   "opencode": "oc",
+  "openkodo": "okdo",
   "opencode-go": "ocg",
   "opencode-zen": "ocz",
   "openadapter": "oad",
@@ -4779,6 +4780,84 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       ],
       "kind": "image"
     }
+  ],
+  "openkodo": [
+    {
+      "id": "claude-fable-5-2",
+      "name": "Claude Fable 5.2"
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5"
+    },
+    {
+      "id": "muse-ember-1.1",
+      "name": "Muse Ember 1.1"
+    },
+    {
+      "id": "claude-opus-5-5",
+      "name": "Claude Opus 5.5"
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "name": "DeepSeek V4.1 Flash 1017"
+    },
+    {
+      "id": "deepseek-v4.1-flash-1214",
+      "name": "DeepSeek V4.1 Flash 1214"
+    },
+    {
+      "id": "deepseek-v4.1-flash-economy",
+      "name": "DeepSeek V4.1 Flash Eco"
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "name": "Claude Haiku 5.5"
+    },
+    {
+      "id": "deepseek-v4-pro-0813",
+      "name": "DeepSeek V4 Pro 0813"
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "name": "GPT 6.2 Sol"
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "name": "GPT 6.3 Astra"
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "name": "GPT 6.2 Astra"
+    },
+    {
+      "id": "glm-5.3",
+      "name": "GLM-5.3"
+    },
+    {
+      "id": "MiniMax-M4",
+      "name": "MiniMax M4"
+    },
+    {
+      "id": "glm-5.3-flash",
+      "name": "GLM-5.3 Flash"
+    },
+    {
+      "id": "hy4-flash",
+      "name": "Hunyuan 4 Flash"
+    },
+    {
+      "id": "hy4",
+      "name": "Hunyuan 4"
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "name": "GPT 6.1 Terra"
+    },
+    {
+      "id": "gpt-6-luna",
+      "name": "GPT 6 Luna"
+    },
   ],
   "opencode-go": [
     {

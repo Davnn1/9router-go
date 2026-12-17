@@ -50,6 +50,8 @@ func validateProviderKey(ctx context.Context, provider string, cfg providers.Pro
 	switch provider {
 	case "opencode", "opencode-go":
 		return validateOpencode(ctx, provider, cfg, psd, apiKey)
+	case "openkodo", "okdo":
+		return validateOpenKodo(ctx, apiKey)
 	case "cloudflare-ai":
 		return validateCloudflareAI(ctx, cfg, apiKey, psd)
 	case "azure":

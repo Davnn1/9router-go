@@ -104,6 +104,8 @@ func fetchProviderUsage(ctx context.Context, provider string, data map[string]an
 		return fetchOpenCodeGoUsage(ctx, apiKey), true
 	case "xiaomi-tokenplan", "xmtp":
 		return fetchXiaomiTokenPlanUsage(ctx, apiKey, psd), true
+	case "openkodo", "okdo":
+		return fetchOpenKodoUsage(ctx, apiKey), true
 	case "kimi", "kimi-coding":
 		return fetchKimiUsage(ctx, accessToken, apiKey, psd, connectionBaseURL(data)), true
 	case "free-pi":

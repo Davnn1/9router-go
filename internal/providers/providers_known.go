@@ -355,6 +355,12 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
+	"openkodo": {
+		BaseURL:    "https://api.openkodo.ai/v1/chat/completions",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+		UsageURL:   "https://api.openkodo.ai/api/plugin/usage",
+	},
 	"opencode-go": {
 		BaseURL:      "https://opencode.ai/inference/go/openai/v1/chat/completions",
 		AuthHeader:   "Authorization",

@@ -277,7 +277,10 @@ func GetThinkingLevels(provider, model string) []string {
 
 	// A registry-declared per-model set wins over everything, then the pattern
 	// table, then the wire format's default — the order upstream resolves in.
-	levels := codexModelLevels(provider, model)
+	levels := openkodoModelLevels(provider, model)
+	if levels == nil {
+		levels = codexModelLevels(provider, model)
+	}
 	patternMatched := false
 	if levels == nil {
 		levels = formatLevels[caps.ThinkingFormat]
@@ -465,4 +468,37 @@ func ClampGeminiLevel(provider, model, level string) string {
 		return "high"
 	}
 	return levels[len(levels)-1]
+}
+
+// openkodoModelThinkingLevels mirrors the reasoning.efforts published by
+// OpenKodo's /v1/models catalogue (probed 2026-12-17). Per-model sets win over
+// the wire default so the picker offers exactly what the gateway advertises.
+var openkodoModelThinkingLevels = map[string][]string{
+	"claude-fable-5-2":            {"low", "medium", "high"},
+	"claude-sonnet-5-5":           {"low", "medium", "high"},
+	"muse-ember-1.1":              {"minimal", "low", "medium", "high", "xhigh", "max"},
+	"claude-opus-5-5":             {"low", "medium", "high"},
+	"deepseek-v4.1-flash-1017":    {"none", "low", "high", "max"},
+	"deepseek-v4.1-flash-1214":    {"none", "low", "high", "max"},
+	"deepseek-v4.1-flash-economy": {"none", "low", "high", "max"},
+	"claude-haiku-5-5":            {"low", "medium", "high"},
+	"deepseek-v4-pro-0813":        {"none", "low", "high", "max"},
+	"gpt-6.2-sol":                 {"low", "medium", "high", "xhigh", "max"},
+	"gpt-6.3-astra":               {"low", "medium", "high", "xhigh", "max"},
+	"gpt-6.2-astra":               {"low", "medium", "high", "xhigh", "max"},
+	"glm-5.3":                     {"low", "medium", "high"},
+	"MiniMax-M4":                  {"low", "medium", "high", "max"},
+	"glm-5.3-flash":               {"low", "medium", "high"},
+	"hy4-flash":                   {"low", "medium", "high"},
+	"hy4":                         {"low", "medium", "high"},
+	"gpt-6.1-terra":               {"low", "medium", "high", "xhigh", "max"},
+	"gpt-6-luna":                  {"low", "medium", "high", "xhigh", "max"},
+}
+
+func openkodoModelLevels(provider, model string) []string {
+	if provider != "openkodo" && provider != "okdo" {
+		return nil
+	}
+	base, _ := splitThinkingSuffix(model)
+	return openkodoModelThinkingLevels[base]
 }

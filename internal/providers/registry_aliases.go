@@ -68,6 +68,7 @@ var RegistryAliases = map[string]string{
 	"nan":                 "nan",
 	"nous":                "nous",
 	"openadapter":         "oad",
+	"openkodo":            "okdo",
 	"opencode":            "oc",
 	"opencode-go":         "ocg",
 	"opencode-zen":        "ocz",

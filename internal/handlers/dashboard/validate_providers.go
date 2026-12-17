@@ -281,6 +281,29 @@ func opencodeIdentityRefusal(body []byte) bool {
 	return false
 }
 
+// validateOpenKodo checks the key against the same usage endpoint the quota
+// tracker reads: 200 proves the ok_live_ key without touching a model.
+func validateOpenKodo(ctx context.Context, apiKey string) validateOutcome {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return validateOutcome{supported: true, message: "Missing OpenKodo API key"}
+	}
+	status, body, err := validateProbeDo(ctx, http.MethodGet, openKodoUsageURL, map[string]string{
+		"Authorization": "Bearer " + apiKey,
+		"Accept":        "application/json",
+	}, nil)
+	if err != nil {
+		return validateOutcome{supported: true, message: err.Error()}
+	}
+	switch status {
+	case http.StatusOK, http.StatusTooManyRequests:
+		return validateOutcome{valid: true, supported: true}
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return validateOutcome{supported: true, message: "Invalid API key"}
+	}
+	return validateOutcome{supported: true, message: probeProviderErrorMessage(body, fmt.Sprintf("OpenKodo API error (%d)", status))}
+}
+
 func validateOllamaLocal(ctx context.Context, psd map[string]any) validateOutcome {
 	host := strings.TrimSuffix(strings.TrimSpace(psdStr(psd, "baseUrl")), "/")
 	if host == "" {
