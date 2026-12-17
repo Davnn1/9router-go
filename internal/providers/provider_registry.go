@@ -1618,7 +1618,7 @@ var ProviderRegistry = map[string]ProviderMeta{
 		ServiceKinds:  []string{"llm"},
 		Website:       "https://openkodo.ai",
 		Notice:        &Notice{Text: "OpenKodo subscription gateway (Lite/Go/Pro): OpenAI Chat, Responses and Anthropic Messages compatible.", APIKeyURL: "https://openkodo.ai/dashboard"},
-		ModelsFetcher: &Fetcher{URL: "https://api.openkodo.ai/v1/models", Type: "openai"},
+		ModelsFetcher: &Fetcher{URL: "https://api.openkodo.ai/v1/models", Type: "openkodo"},
 	},
 	"opencode-go": {
 		ID:            "opencode-go",

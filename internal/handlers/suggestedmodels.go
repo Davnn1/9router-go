@@ -350,6 +350,8 @@ func HandleSuggestedModels(w http.ResponseWriter, r *http.Request) {
 		filter = filterVercelFree
 	case "free-pi":
 		filter = filterFreePi
+	case "openkodo":
+		filter = filterOpenKodo
 	default:
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Unknown filter type")
 		return
@@ -408,6 +410,33 @@ func HandleSuggestedModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"data": filter(models)})
+}
+
+// filterOpenKodo keeps the chat models from OpenKodo's /v1/models feed: the
+// catalogue mixes chat and media ids, and only the chat ones declare an output
+// token limit.
+func filterOpenKodo(models []map[string]any) []suggestedModel {
+	out := make([]suggestedModel, 0, len(models))
+	for _, m := range models {
+		id := getString(m, "id")
+		if id == "" {
+			continue
+		}
+		if _, ok := getFloat(m, "max_output_tokens"); !ok {
+			continue
+		}
+		name := getString(m, "name")
+		if name == "" {
+			name = id
+		}
+		item := suggestedModel{ID: id, Name: name}
+		if clen, ok := getFloat(m, "context_length"); ok && clen > 0 {
+			n := int64(clen)
+			item.ContextLength = &n
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func filterFreePi(models []map[string]any) []suggestedModel {
