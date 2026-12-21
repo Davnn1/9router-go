@@ -92,3 +92,20 @@ func TestAntigravityDynamicMaxTier(t *testing.T) {
 		t.Errorf("dynamic max tier = %q, want gemini-5-neon-max", got)
 	}
 }
+
+func TestAntigravityHeliumFamily(t *testing.T) {
+	cases := []struct{ model, body, want string }{
+		{"gemini-helium", `{}`, "gemini-helium-high"},
+		{"gemini-helium(low)", `{}`, "gemini-helium-low"},
+		{"gemini-helium(medium)", `{}`, "gemini-helium-medium"},
+		{"gemini-helium(high)", `{}`, "gemini-helium-high"},
+		{"gemini-helium(xhigh)", `{}`, "gemini-helium-xhigh"},
+		{"gemini-helium-tiered(high)", `{}`, "gemini-helium-tiered-high"},
+		{"gemini-helium-tiered(xhigh)", `{}`, "gemini-helium-tiered-xhigh"},
+	}
+	for _, tc := range cases {
+		if got := AntigravityTieredModel(tc.model, []byte(tc.body)); got != tc.want {
+			t.Errorf("AntigravityTieredModel(%q) = %q, want %q", tc.model, got, tc.want)
+		}
+	}
+}

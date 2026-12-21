@@ -32,6 +32,15 @@ var AntigravityModelSynonyms = map[string]string{
 	"gemini-4-hydrogen-high":   "gemini-4-hydrogen-high",
 	"gemini-4-hydrogen-medium": "gemini-4-hydrogen-medium",
 	"gemini-4-hydrogen-low":    "gemini-4-hydrogen-low",
+	// Gemini Helium serves one backend id per tier; the bare catalog id is high tier.
+	"gemini-helium":              "gemini-helium-high",
+	"gemini-helium-xhigh":        "gemini-helium-xhigh",
+	"gemini-helium-high":         "gemini-helium-high",
+	"gemini-helium-medium":       "gemini-helium-medium",
+	"gemini-helium-low":          "gemini-helium-low",
+	"gemini-helium-tiered":       "gemini-helium-tiered-high",
+	"gemini-helium-tiered-high":  "gemini-helium-tiered-high",
+	"gemini-helium-tiered-xhigh": "gemini-helium-tiered-xhigh",
 	// Gemini 4 Neon serves one backend id per tier; the bare catalog id is high tier.
 	"gemini-4-neon":        "gemini-4-neon-high",
 	"gemini-4-neon-xhigh":  "gemini-4-neon-xhigh",
@@ -131,6 +140,17 @@ var antigravityUpstreamModelIDs = map[string]string{
 	"gemini-4-hydrogen-high":   "gemini-4-hydrogen-high",
 	"gemini-4-hydrogen-medium": "gemini-4-hydrogen-medium",
 	"gemini-4-hydrogen-low":    "gemini-4-hydrogen-low",
+	// Gemini Helium serves one backend id per tier (probed live 2026-12-21:
+	// gemini-helium-low/medium/high/xhigh and the -tiered-high/-tiered-xhigh
+	// twins all answer 200; the bare family id is not served).
+	"gemini-helium":              "gemini-helium-high",
+	"gemini-helium-xhigh":        "gemini-helium-xhigh",
+	"gemini-helium-high":         "gemini-helium-high",
+	"gemini-helium-medium":       "gemini-helium-medium",
+	"gemini-helium-low":          "gemini-helium-low",
+	"gemini-helium-tiered":       "gemini-helium-tiered-high",
+	"gemini-helium-tiered-high":  "gemini-helium-tiered-high",
+	"gemini-helium-tiered-xhigh": "gemini-helium-tiered-xhigh",
 	// Gemini 4 Neon serves one backend id per tier; the bare catalog id is high tier.
 	"gemini-4-neon":        "gemini-4-neon-high",
 	"gemini-4-neon-xhigh":  "gemini-4-neon-xhigh",
@@ -263,7 +283,7 @@ func AntigravityEffortTier(model string, clientBody []byte) string {
 // live catalogue actually serves it, instead of folding it to high as the
 // legacy Google tiers do.
 func antigravityTierForFamily(base, tier string) string {
-	if providers.AntigravityFamilyServesTier(base, tier) {
+	if antigravityFamilyServesTier(base, tier) {
 		return tier
 	}
 	return antigravityNormalizeTier(tier)
@@ -319,9 +339,11 @@ func antigravityFamilyServesTier(base, tier string) bool {
 		return true
 	}
 	tiers, ok := map[string]map[string]bool{
-		"gemini-4-neon":     {"low": true, "medium": true, "high": true, "xhigh": true},
-		"gemini-4-hydrogen": {"low": true, "medium": true, "high": true, "xhigh": true},
-		"gemini-4-argon":    {"low": true, "medium": true, "high": true},
+		"gemini-helium":        {"low": true, "medium": true, "high": true, "xhigh": true},
+		"gemini-helium-tiered": {"high": true, "xhigh": true},
+		"gemini-4-neon":        {"low": true, "medium": true, "high": true, "xhigh": true},
+		"gemini-4-hydrogen":    {"low": true, "medium": true, "high": true, "xhigh": true},
+		"gemini-4-argon":       {"low": true, "medium": true, "high": true},
 	}[base]
 	return ok && tiers[tier]
 }
