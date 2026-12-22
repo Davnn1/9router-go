@@ -151,6 +151,24 @@ func dynamicModelFormats(provider, model string) (ModelFormats, bool) {
 	return mf, true
 }
 
+// DynamicModelFormatsForProvider returns a copy of one provider's
+// feed-declared lane contracts, for persistence snapshots.
+func DynamicModelFormatsForProvider(provider string) map[string]ModelFormats {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	dynamicFormatsMu.RLock()
+	defer dynamicFormatsMu.RUnlock()
+	byModel, ok := dynamicFormats[provider]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]ModelFormats, len(byModel))
+	for model, mf := range byModel {
+		mf.SupportedFormats = slices.Clone(mf.SupportedFormats)
+		out[model] = mf
+	}
+	return out
+}
+
 // DynamicModelFormatsFor returns only the contract a provider feed itself
 // declared, without the static tables or family fallbacks. Callers that must
 // know whether the feed spoke (rather than whether the gateway has a static

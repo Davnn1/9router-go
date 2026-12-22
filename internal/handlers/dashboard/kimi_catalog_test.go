@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"9router/proxy/internal/providers"
 )
 
 func TestHandleGetConnectionModels_KimiLiveCatalog(t *testing.T) {
@@ -151,5 +153,36 @@ func TestHandleGetConnectionModels_KimiSyncAddsNewModel(t *testing.T) {
 	}
 	if !strings.Contains(raw, `"contextWindow":1048576`) || !strings.Contains(raw, `"reasoning":true`) {
 		t.Errorf("discovered Kimi model lost its live metadata: %s", raw)
+	}
+}
+
+func TestKimiFeedDeclarationsDriveDynamicMeta(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	t.Cleanup(func() { providers.ClearDynamicModelMeta("kimi") })
+	connID := "conn-kimi-dyn"
+	if err := repo.CreateProviderConnectionFull(context.Background(), connID, "kimi", "oauth", "Kimi Coding", nil,
+		`{"accessToken":"tok-kimi"}`); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	withProbeStub(t, func(_ int, _ capturedProbe) (int, []byte, error) {
+		return http.StatusOK, []byte(`{"data":[{
+			"id":"k3.99-preview","display_name":"K3.99 Preview",
+			"context_length":1048576,"supports_image_in":true,"supports_video_in":true,
+			"supports_reasoning":true,
+			"reasoning":{"type":"only","effort":{"valid":["low","high","max"]}}
+		}]}`), nil
+	})
+	_ = fetchLiveCatalog(t, repo, connID)
+	caps := providers.GetCapabilitiesForModel("kimi", "k3.99-preview")
+	if caps.ThinkingFormat != "kimi" || !caps.Reasoning || !caps.Vision || !caps.VideoInput || caps.ContextWindow != 1048576 || caps.MaxOutput == 0 {
+		t.Errorf("dynamic Kimi caps = %+v", caps)
+	}
+	if caps.CanDisableThinking() {
+		t.Errorf("Kimi always-on model must not advertise thinking-off")
+	}
+	levels := providers.GetThinkingLevels("kimi", "k3.99-preview")
+	if len(levels) != 3 || levels[0] != "low" || levels[2] != "max" {
+		t.Errorf("levels = %v, want low/high/max", levels)
 	}
 }

@@ -126,11 +126,21 @@ func GetCapabilitiesForModel(provider, model string) Capabilities {
 		return res
 	}
 
-	// 1. Provider-specific override
+	// 1. Provider-specific override, or feed metadata declared above.
 	var res Capabilities
 	resolved := false
 
-	if provider != "" {
+	// 1. Feed-declared metadata for a model the static registry does not know
+	// yet (OpenCode Go's live roster): it names the exact thinking format and
+	// effort vocabulary of the discovered id, so family patterns must not
+	// speak for it.
+	if meta, ok := dynamicModelMetaFor(provider, model); ok {
+		res = mergeCapabilities(DefaultCapabilities, meta.Capabilities)
+		resolved = true
+	}
+
+	// 1b. Provider-specific override
+	if !resolved && provider != "" {
 		if pCaps, ok := providerCapabilities[provider]; ok {
 			if caps, ok := pCaps[model]; ok {
 				res = mergeCapabilities(DefaultCapabilities, caps)

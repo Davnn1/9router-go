@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+
+	"9router/proxy/internal/providers"
 )
 
 // kimiModelsURL is Kimi Code's live model catalogue. It is a var so tests can
@@ -115,6 +118,67 @@ func (e kimiCatalogEntry) maxOutput() int {
 	return e.Limit.Output
 }
 
+func (e kimiCatalogEntry) hasInput(prefix string) bool {
+	for _, m := range e.Modalities.Input {
+		lower := strings.ToLower(m)
+		if lower == prefix || strings.HasPrefix(lower, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (e kimiCatalogEntry) imageInput() bool {
+	if e.SupportsImageIn != nil {
+		return *e.SupportsImageIn
+	}
+	return e.hasInput("image")
+}
+
+func (e kimiCatalogEntry) videoInput() bool {
+	if e.SupportsVideoIn != nil {
+		return *e.SupportsVideoIn
+	}
+	return e.hasInput("video")
+}
+
+func (e kimiCatalogEntry) reasoningSupported() bool {
+	if e.SupportsReasoning != nil {
+		return *e.SupportsReasoning
+	}
+	return e.Reasoning.Type != "" || len(e.levels()) > 0
+}
+
+// dynamicMeta turns the Kimi feed's per-model declaration into the capability
+// block and effort set. Registering it means a future Kimi id arrives with its
+// own context, modalities and low/high/max effort without a static table edit.
+func (e kimiCatalogEntry) dynamicMeta() providers.DynamicModelMeta {
+	levels := slices.Clone(e.levels())
+	canDisable := slices.Contains(levels, "none")
+	reasoning := e.reasoningSupported()
+	maxOutput := e.maxOutput()
+	if maxOutput <= 0 {
+		// Kimi's feed states context but not an output ceiling; keep the
+		// family default instead of letting the generic 4096 fallback win.
+		maxOutput = 131072
+	}
+	return providers.DynamicModelMeta{
+		Capabilities: providers.Capabilities{
+			Vision:             e.imageInput(),
+			PDF:                e.hasInput("application/pdf"),
+			VideoInput:         e.videoInput(),
+			Reasoning:          reasoning,
+			Tools:              true,
+			ThinkingFormat:     "kimi",
+			ThinkingCanDisable: &canDisable,
+			ContextWindow:      e.contextWindow(),
+			MaxOutput:          maxOutput,
+		},
+		ThinkingLevels:    levels,
+		HasThinkingLevels: len(levels) > 0,
+	}
+}
+
 // fetchKimiDashboardModels lists Kimi Code's live catalogue. Kimi publishes
 // new ids before the static registry knows them (the same problem MiniMax and
 // the aggregators had), and Sync Models used to skip the provider because the
@@ -159,6 +223,11 @@ func fetchKimiDashboardModels(ctx context.Context, accessToken, apiKey string, p
 		raw = payload.Models
 	}
 	items := make([]map[string]any, 0, len(raw))
+	dynamicMeta := make(map[string]providers.DynamicModelMeta)
+	static := make(map[string]bool)
+	for _, id := range providers.GetProviderModels("kimi") {
+		static[id] = true
+	}
 	seen := make(map[string]bool)
 	for _, entry := range raw {
 		id := entry.id()
@@ -166,10 +235,15 @@ func fetchKimiDashboardModels(ctx context.Context, accessToken, apiKey string, p
 			continue
 		}
 		seen[id] = true
+		if !static[id] {
+			dynamicMeta[id] = entry.dynamicMeta()
+		}
 		levels := entry.levels()
 		item := map[string]any{
-			"id":   id,
-			"name": entry.name(id),
+			"id":          id,
+			"name":        entry.name(id),
+			"isVL":        entry.imageInput(),
+			"isReasoning": entry.reasoningSupported(),
 		}
 		if ctx := entry.contextWindow(); ctx > 0 {
 			item["contextLength"] = ctx
@@ -177,22 +251,13 @@ func fetchKimiDashboardModels(ctx context.Context, accessToken, apiKey string, p
 		if out := entry.maxOutput(); out > 0 {
 			item["maxOutputTokens"] = out
 		}
-		if entry.SupportsImageIn != nil || entry.hasImageInput() {
-			vision := entry.hasImageInput()
-			if entry.SupportsImageIn != nil {
-				vision = *entry.SupportsImageIn
-			}
-			item["isVL"] = vision
-		}
-		if entry.SupportsReasoning != nil {
-			item["isReasoning"] = *entry.SupportsReasoning
-		} else if entry.Reasoning.Type != "" || len(levels) > 0 {
-			item["isReasoning"] = true
-		}
 		if len(levels) > 0 {
 			item["thinking_levels"] = levels
 		}
 		items = append(items, item)
+	}
+	if len(dynamicMeta) > 0 {
+		providers.SetDynamicModelMeta("kimi", dynamicMeta)
 	}
 	sort.Slice(items, func(i, j int) bool {
 		return items[i]["id"].(string) < items[j]["id"].(string)

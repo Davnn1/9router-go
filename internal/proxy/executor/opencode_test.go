@@ -1262,3 +1262,36 @@ func TestForwardOpencode_DropsCallerToolChoiceNone(t *testing.T) {
 		t.Errorf("tool_choice none reached the gate: %s", sent)
 	}
 }
+
+func TestForwardOpencodeGo_FeedDeclaredMessagesLane(t *testing.T) {
+	providers.SetDynamicModelFormats("opencode-go", map[string]providers.ModelFormats{
+		"qwen4-max": {TargetFormat: providers.FormatClaude, SupportedFormats: []string{providers.FormatClaude}},
+	})
+	t.Cleanup(func() { providers.ClearDynamicModelFormats("opencode-go") })
+
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"qwen4-max","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer srv.Close()
+	rec := httptest.NewRecorder()
+	req := &Request{
+		Client: srv.Client(),
+		Config: &providers.ProviderConfig{BaseURL: srv.URL},
+		APIKey: "secret-go-key",
+		Body:   []byte(`{"model":"qwen4-max","messages":[{"role":"user","content":"hi"}],"max_tokens":16}`),
+	}
+
+	if err := ForwardOpencodeGo(rec, req); err != nil {
+		t.Fatalf("ForwardOpencodeGo: %v", err)
+	}
+	if gotPath != "/messages" {
+		t.Errorf("request path = %q, want /messages for a messages-only feed model", gotPath)
+	}
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}

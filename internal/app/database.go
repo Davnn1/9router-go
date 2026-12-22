@@ -80,6 +80,36 @@ func ProvideDatabase(lc fx.Lifecycle, cfg *config.Config) (*sql.DB, error) {
 		_ = rows.Close()
 	}
 
+	// Replay feed-declared OpenCode model metadata and lane contracts a
+	// previous Sync Models learned, so a restart keeps discovered ids' caps,
+	// thinking levels and routing lanes until the next sync.
+	if rows, err := conn.Query(`SELECT key, value FROM kv WHERE scope = 'providerModelMeta'`); err == nil {
+		for rows.Next() {
+			var providerID, raw string
+			if rows.Scan(&providerID, &raw) != nil {
+				continue
+			}
+			var models map[string]providers.DynamicModelMeta
+			if json.Unmarshal([]byte(raw), &models) == nil {
+				providers.SetDynamicModelMeta(providerID, models)
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := conn.Query(`SELECT key, value FROM kv WHERE scope = 'providerModelFormats'`); err == nil {
+		for rows.Next() {
+			var providerID, raw string
+			if rows.Scan(&providerID, &raw) != nil {
+				continue
+			}
+			var formats map[string]providers.ModelFormats
+			if json.Unmarshal([]byte(raw), &formats) == nil {
+				providers.SetDynamicModelFormats(providerID, formats)
+			}
+		}
+		_ = rows.Close()
+	}
+
 	// Cross-process lease table for upstream coordination (Freebuff
 	// sessions, future scopes). Idempotent: no-op when already present,
 	// invisible to dashboards that do not know the table. Best-effort:

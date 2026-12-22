@@ -275,13 +275,19 @@ func GetThinkingLevels(provider, model string) []string {
 		}
 	}
 
-	// A registry-declared per-model set wins over everything, then the pattern
-	// table, then the wire format's default — the order upstream resolves in.
+	// A registry-declared per-model set wins over everything, then the
+	// feed-declared set for a discovered id, then the pattern table, then the
+	// wire format's default — the order upstream resolves in.
 	levels := openkodoModelLevels(provider, model)
 	if levels == nil {
 		levels = codexModelLevels(provider, model)
 	}
 	patternMatched := false
+	declaredLevels := false
+	if dyn, ok := dynamicModelThinkingLevels(provider, model); ok {
+		levels = dyn
+		declaredLevels = true
+	}
 	if levels == nil {
 		levels = formatLevels[caps.ThinkingFormat]
 		if levels == nil {
@@ -299,7 +305,7 @@ func GetThinkingLevels(provider, model string) []string {
 		}
 		// OpenAI-compatible nodes expose GPT-5.6 / GPT-6 with the "max" effort,
 		// unlike the built-in openai lane which clamps "max" to "xhigh".
-		if !patternMatched && isOpenAICompatibleNode(provider) {
+		if !patternMatched && !declaredLevels && isOpenAICompatibleNode(provider) {
 			baseID, _ := splitThinkingSuffix(model)
 			if openaiMaxEffortModel.MatchString(baseID) {
 				levels = codexGPT56Levels()

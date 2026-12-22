@@ -509,7 +509,8 @@ func ForwardOpencodeGo(w http.ResponseWriter, req *Request) error {
 		return handleCodexStream(w, req, resp.Body)
 	}
 
-	if opencodeGoMessagesModels[reqObj.Model] || opencodeGoMessagesModels[cleanModel] {
+	if opencodeGoMessagesModels[reqObj.Model] || opencodeGoMessagesModels[cleanModel] ||
+		goTargetFormat(reqCtx(req), cleanModel) == providers.FormatClaude {
 		// Route to /inference/go/anthropic/v1/messages (Anthropic/Claude format)
 		messagesURL := "https://opencode.ai/inference/go/anthropic/v1/messages"
 		if req.Config != nil && req.Config.BaseURL != "" && !strings.Contains(req.Config.BaseURL, "opencode.ai") {

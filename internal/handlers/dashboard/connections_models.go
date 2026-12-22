@@ -409,6 +409,29 @@ func (h *DashboardHandler) writeConnectionModels(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// OpenCode Go publishes its own catalogue under /inference/go/v1/models
+	// with the OpenCode CLI discovery headers. Without this branch Sync Models
+	// skips every active Go connection because the shared modelsListURL table
+	// has no entry for the provider.
+	if conn.Provider == "opencode-go" {
+		apiKey := connData.APIKey
+		if apiKey == "" {
+			apiKey = connData.AccessToken
+		}
+		items, err := fetchOpenCodeGoDashboardModels(r.Context(), apiKey)
+		if err != nil {
+			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		h.persistProviderFeedMeta("opencode-go")
+		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+			"provider":     conn.Provider,
+			"connectionId": conn.ID,
+			"models":       withModelCapabilities(conn.Provider, items),
+		})
+		return
+	}
+
 	// Kimi Code publishes its own /coding/v1/models catalogue behind the OAuth
 	// token and the X-Msh client headers rather than the generic bearer-only
 	// listing branch.
@@ -422,6 +445,7 @@ func (h *DashboardHandler) writeConnectionModels(w http.ResponseWriter, r *http.
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		h.persistProviderFeedMeta("kimi")
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 			"provider":     conn.Provider,
 			"connectionId": conn.ID,
