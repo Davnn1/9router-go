@@ -220,6 +220,41 @@ describe('pickerData', () => {
     )
   })
 
+  it('lists custom models stored under the canonical provider id when the picker group uses an alias', () => {
+    // Real repro: Sync Models stores Antigravity discoveries under
+    // providerAlias "antigravity", while the picker group id is "antigravity"
+    // and its routing alias is "ag". Filtering only on the alias hid every
+    // synced model (gemini-helium) from the combo picker.
+    const connections: ProviderConnection[] = [
+      {
+        id: 'conn-ag-1',
+        provider: 'antigravity',
+        authType: 'oauth',
+        name: 'Antigravity',
+        email: null,
+        priority: 1,
+        isActive: 1,
+        data: '{}',
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]
+    const groups = resolveModelPickerGroups(connections, [], {
+      customModels: [
+        { providerAlias: 'antigravity', id: 'gemini-helium', name: 'Gemini Helium', type: 'llm' },
+        { providerAlias: 'ag', id: 'gemini-helium-low', name: 'Gemini Helium (Low)', type: 'llm' },
+      ],
+    })
+    const ag = groups.find((g) => g.id === 'antigravity')
+    assert.ok(ag, 'antigravity group must exist')
+    const byId = ag.models.find((m) => m.id === 'gemini-helium')
+    assert.ok(byId, 'a custom model stored under the provider id must be selectable')
+    assert.strictEqual(byId.value, 'ag/gemini-helium')
+    const byAlias = ag.models.find((m) => m.id === 'gemini-helium-low')
+    assert.ok(byAlias, 'a custom model stored under the routing alias stays selectable')
+    assert.strictEqual(byAlias.value, 'ag/gemini-helium-low')
+  })
+
   it('hides unconnected compatible nodes and filters webSearch combos', () => {
     const nodes = [
       {

@@ -223,8 +223,18 @@ export function resolveModelPickerGroups(
     // Upstream parity (ModelSelectModal.js): custom models registered via
     // /api/models/custom for this provider (only aliasName === modelId shown
     // when hardcoded models exist — the "Add Model" button pattern).
+    // Custom rows are stored under either the connection's canonical provider
+    // id or its routing alias (the dashboard's provider page uses both
+    // spellings, and sync writes the id). The picker keys its group by the
+    // alias, so match both instead of dropping rows that use the id.
+    const customProviders = new Set(
+      [alias, catItem.id, catItem.modelPrefix].filter((v): v is string => Boolean(v))
+    )
     const customs = (extras.customModels || []).filter(
-      (m) => m.providerAlias === alias && m.id && !hardcodedIds.has(m.id)
+      (m) =>
+        Boolean(m.providerAlias && customProviders.has(m.providerAlias)) &&
+        m.id &&
+        !hardcodedIds.has(m.id)
     )
     const validCustoms = customs.filter((m) => {
       if (!m.type || m.type === 'llm') return true
