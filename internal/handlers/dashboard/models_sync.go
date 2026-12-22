@@ -136,10 +136,14 @@ func (h *DashboardHandler) fetchLiveModelIDs(r *http.Request, conn *models.Provi
 
 	var resp struct {
 		Models []struct {
-			ID           string          `json:"id"`
-			Model        string          `json:"model"`
-			Name         string          `json:"name"`
-			Capabilities map[string]bool `json:"capabilities"`
+			ID              string          `json:"id"`
+			Model           string          `json:"model"`
+			Name            string          `json:"name"`
+			ContextLength   int             `json:"contextLength"`
+			MaxOutputTokens int             `json:"maxOutputTokens"`
+			IsVL            *bool           `json:"isVL"`
+			IsReasoning     *bool           `json:"isReasoning"`
+			Capabilities    map[string]bool `json:"capabilities"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(capture.body.Bytes(), &resp); err != nil {
@@ -157,12 +161,22 @@ func (h *DashboardHandler) fetchLiveModelIDs(r *http.Request, conn *models.Provi
 			continue
 		}
 		live[providers.DeprecationKey(conn.Provider, id)] = true
+		vision := m.Capabilities["vision"]
+		if m.IsVL != nil {
+			vision = *m.IsVL
+		}
+		reasoning := m.Capabilities["reasoning"]
+		if m.IsReasoning != nil {
+			reasoning = *m.IsReasoning
+		}
 		entries = append(entries, customModelBatchEntry{
-			ID:        id,
-			Name:      m.Name,
-			Type:      "llm",
-			Vision:    m.Capabilities["vision"],
-			Reasoning: m.Capabilities["reasoning"],
+			ID:            id,
+			Name:          m.Name,
+			Type:          "llm",
+			Vision:        vision,
+			Reasoning:     reasoning,
+			ContextWindow: m.ContextLength,
+			MaxOutput:     m.MaxOutputTokens,
 		})
 	}
 	return live, entries, nil, true

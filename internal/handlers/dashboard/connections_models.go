@@ -65,6 +65,7 @@ func (h *DashboardHandler) writeConnectionModels(w http.ResponseWriter, r *http.
 		APIKey               string         `json:"apiKey"`
 		AccessToken          string         `json:"accessToken"`
 		RefreshToken         string         `json:"refreshToken"`
+		BaseURL              string         `json:"baseUrl"`
 		ProviderSpecificData map[string]any `json:"providerSpecificData"`
 	}
 	if conn.Data != "" {
@@ -404,6 +405,27 @@ func (h *DashboardHandler) writeConnectionModels(w http.ResponseWriter, r *http.
 			"provider":     conn.Provider,
 			"connectionId": conn.ID,
 			"models":       withModelCapabilities(conn.Provider, zedModels),
+		})
+		return
+	}
+
+	// Kimi Code publishes its own /coding/v1/models catalogue behind the OAuth
+	// token and the X-Msh client headers rather than the generic bearer-only
+	// listing branch.
+	if conn.Provider == "kimi" || conn.Provider == "kimi-coding" {
+		baseURL := connData.BaseURL
+		if psd, ok := connData.ProviderSpecificData["baseUrl"].(string); baseURL == "" && ok {
+			baseURL = psd
+		}
+		items, err := fetchKimiDashboardModels(r.Context(), connData.AccessToken, connData.APIKey, connData.ProviderSpecificData, baseURL)
+		if err != nil {
+			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+			"provider":     conn.Provider,
+			"connectionId": conn.ID,
+			"models":       withModelCapabilities(conn.Provider, items),
 		})
 		return
 	}
