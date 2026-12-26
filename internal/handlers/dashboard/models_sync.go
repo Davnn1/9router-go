@@ -31,6 +31,14 @@ import (
 // list models.
 func (h *DashboardHandler) HandleSyncProviderModels(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
+	// One discovery pass per connection: the live-catalog refresh below is
+	// the upstream fetch, and the reconcile loop reuses its result instead of
+	// re-reading every connection's catalogue a second time.
+	if h.ChatH != nil {
+		if _, _, _, refreshErr := h.ChatH.RefreshLiveCatalogs(r.Context(), provider); refreshErr != nil {
+			log.Warn("models-sync", "live catalog refresh failed", "provider", provider, "error", refreshErr)
+		}
+	}
 	conns, err := h.Repo.GetProviderConnections(provider, true)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
@@ -47,7 +55,7 @@ func (h *DashboardHandler) HandleSyncProviderModels(w http.ResponseWriter, r *ht
 		if conn == nil {
 			continue
 		}
-		live, entries, fetchErr, listable := h.fetchLiveModelIDs(r, conn)
+		live, entries, fetchErr, listable := h.refreshedOrFetchedLiveIDs(r, conn)
 		if !listable {
 			// The provider has no catalogue endpoint at all. That is a
 			// property of the provider, not a failed sync, and reporting it as
@@ -112,6 +120,50 @@ func errText(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// refreshedOrFetchedLiveIDs prefers the catalog the discovery pass just
+// fetched (no second upstream call); only when it produced nothing does it
+// fall back to the proxy-path fetch, which covers providers whose catalogue
+// is reachable through the branch chain but not through a live resolver.
+func (h *DashboardHandler) refreshedOrFetchedLiveIDs(r *http.Request, conn *models.ProviderConnection) (map[string]bool, []customModelBatchEntry, error, bool) {
+	if conn == nil {
+		return nil, nil, nil, false
+	}
+	if h.ChatH != nil {
+		if refreshed := h.ChatH.RefreshedCatalogModels(conn); len(refreshed) > 0 {
+			live := make(map[string]bool, len(refreshed))
+			entries := make([]customModelBatchEntry, 0, len(refreshed))
+			for _, m := range refreshed {
+				if m.ID == "" {
+					continue
+				}
+				// Key the way deprecations are keyed, exactly like
+				// fetchLiveModelIDs does: RetainLiveModels matches
+				// DeprecationKey(provider, model), so a raw id never clears a
+				// badge.
+				live[providers.DeprecationKey(conn.Provider, m.ID)] = true
+				vision, reasoning := false, false
+				if c := m.Capabilities; c != nil {
+					vision = c.Vision
+					reasoning = c.Thinking
+				}
+				entries = append(entries, customModelBatchEntry{
+					ID:            m.ID,
+					Name:          m.Name,
+					Type:          "llm",
+					Vision:        vision,
+					Reasoning:     reasoning,
+					ContextWindow: m.ContextLength,
+					MaxOutput:     m.MaxOutput,
+				})
+			}
+			if len(live) > 0 {
+				return live, entries, nil, true
+			}
+		}
+	}
+	return h.fetchLiveModelIDs(r, conn)
 }
 
 // fetchLiveModelIDs returns the set of model ids a connection's upstream

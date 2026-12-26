@@ -63,7 +63,15 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 	// provider-injected in-band error frame. The chain must stop: no failover
 	// to subsequent models, no retry pass.
 	var inbandError bool
+	// triggers is this combo's effective fallback trigger set: the per-combo
+	// override (Portkey's on_status_codes) when the combo row carries one,
+	// else the global providers.RetryableStatusCodes map.
+	triggers := h.comboFallbackTriggerSet(ctx, comboName)
 	var retry passRetry
+	// flakyRetries counts the anti-flaky guard's retries this pass: a
+	// degenerate 200 re-dispatched to another account of the same model.
+	// The cap fails the guard open, so the last flaky response is served.
+	var flakyRetries int
 	responseTimeout, timeoutGrace := h.comboTimeoutPolicy(ctx, comboName)
 	modelTimedOut := false
 	// Read once per request, like the chat loop: the member attempt cap is
@@ -116,6 +124,8 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			prefixToNode, _ := h.nodePrefixToIDMap()
 			models = prefs.reorder(models, prefixToNode, h.providerSortMetrics(prefs.Sort))
 		}
+		// The order is final: record the routing decision beside the request.
+		recordRouteDecision(ctx, comboName, strategy, comboModels, models)
 	}
 
 	// If every model fails, retry the whole pass once after a bounded
@@ -138,6 +148,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			firstRequestScoped = nil
 			retry.reset()
 			excludeIDs = nil
+			flakyRetries = 0
 		}
 
 		// See the chat loop: the entry tried last is the last one this pass
@@ -157,6 +168,17 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 				if lastErr == nil {
 					lastErr = &upstreamError{StatusCode: http.StatusTooManyRequests, Body: []byte(`{"error":{"message":"all connections for this provider are rate-limited","type":"rate_limit_error","code":429}}`)}
 				}
+				continue
+			}
+			// Skip members whose per-model breaker is already open instead of
+			// fanning out across every connection for the same cooling model.
+			if !handlerutil.IsProbeContext(ctx) && !modelBreakerAllowed(modelInfo.Provider, modelInfo.Model) {
+				retryAfter, _ := modelBreakerRetryAfter(modelInfo.Provider, modelInfo.Model)
+				ue := modelBreakerUnavailable(retryAfter)
+				log.Warn("combo", "model breaker open, skipping member",
+					"provider", modelInfo.Provider, "model", modelInfo.Model, "retryAfter", retryAfter.String())
+				retry.note(ue)
+				lastErr = ue
 				continue
 			}
 
@@ -261,7 +283,11 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 				// like the last member's rather than probed for a fallback that
 				// would replay the business request.
 				if !isStream {
-					fwdCtx = internalproxy.WithZeroContentProbe(candidateCtx, !isLastModel && !customJSON)
+					fwdCtx = internalproxy.WithZeroContentProbe(candidateCtx, !isLastModel && !customJSON && flakyRetries < antiFlakyRetryCap)
+					// The retry count rides on the headers of the answer that
+					// finally reaches the client, so it is stamped before the
+					// retrying attempt is dispatched.
+					noteAntiFlakyRetry(cw, flakyRetries)
 				} else if !isLastModel && !customJSON {
 					streamPeeker = internalproxy.NewStreamContentPeeker(candidateWriter)
 					targetWriter = streamPeeker
@@ -270,9 +296,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 				if cfg, err := h.getProviderConfigCtx(candidateCtx, modelInfo.Provider, nil); err == nil {
 					providerCfg = cfg
 				}
-				upstreamClaude := modelInfo.Provider == "claude" || modelInfo.Provider == "anthropic" ||
-					servesClaudeMessages(modelInfo.Provider, providerCfg) ||
-					(providerCfg != nil && providerCfg.ClaudeMessagesURL != "")
+				upstreamClaude := memberSpeaksMessages(modelInfo.Provider, modelInfo.Model, providerCfg)
 				translateResp := !upstreamClaude && !translator.IsResponsesClient(ctx)
 
 				attemptStart := time.Now()
@@ -298,7 +322,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						}
 					}
 				}
-				RecordAttemptFromContext(ctx, connID, connObjName(picked), modelInfo.Provider, modelInfo.Model, 0, fwdErr, time.Since(attemptStart).Milliseconds())
+				RecordAttemptFromContext(ctx, connID, connObjName(picked), modelInfo.Provider, modelInfo.Model, 0, redactStructuredTOSError(modelInfo.Provider, fwdErr), time.Since(attemptStart).Milliseconds())
 				if fwdErr != nil && connID != "" {
 					tried = append(tried, connID)
 				}
@@ -346,7 +370,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 							}
 						}
 						h.recordModelCooldown(ctx, modelInfo.Provider, modelInfo.Model, connID, ue)
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if triggers[ue.StatusCode] {
 							h.comboLockRetryable(ctx, &excludeIDs, connID, modelInfo.Provider, modelInfo.Model, ue)
 						}
 						retry.note(ue)
@@ -361,9 +385,13 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					}
 					var zcErr *internalproxy.ZeroContentError
 					if errors.As(fwdErr, &zcErr) {
-						log.Warn("combo", "zero usable content, falling back to next model", "provider", modelInfo.Provider, "model", modelInfo.Model)
+						// Same contract as the chat lane: a finished 200 that
+						// is empty or degenerate is retried on another
+						// account of the same model, capped, fail-open.
+						flakyRetries++
+						log.Warn("combo", "flaky 200 intercepted, retrying on another account", "provider", modelInfo.Provider, "model", modelInfo.Model, "conn", connID, "reason", zcErr.Reason, "retries", flakyRetries)
 						lastErr = &upstreamError{StatusCode: http.StatusOK, Body: zcErr.Body}
-						break
+						continue
 					}
 					if ctx.Err() != nil {
 						// The gateway's own bound expiring is a 504, not a 499:
@@ -378,7 +406,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						lastErr = &upstreamError{StatusCode: StatusClientClosedRequest, Body: []byte(clientClosedBody)}
 						break
 					}
-					if isGuardrailBlock(fwdErr) {
+					if isGuardrailBlock(fwdErr) || isHookRejection(fwdErr) {
 						// See the chat branch above: a policy refusal stops the
 						// turn instead of being replayed against the next model.
 						log.Warn("combo", "guardrail block, stopping turn", "provider", modelInfo.Provider, "conn", connID)
@@ -412,6 +440,14 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					}
 					var ue *upstreamError
 					if errors.As(fwdErr, &ue) {
+						// A structured Antigravity ToS verdict applies to the account,
+						// not to this request: park it even when this combo's fallback
+						// triggers exclude 403.
+						if h.quarantineAntigravityTOS(ctx, modelInfo.Provider, connID, ue) {
+							retry.note(ue)
+							lastErr = ue
+							continue
+						}
 						// Same contract as the OpenAI loop: a 410 naming a dead
 						// model is a provider-wide fact, so it is recorded and
 						// the next combo entry is tried (#179). The connection
@@ -451,15 +487,22 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						// combo member and keep the first such refusal as the
 						// terminal error — it is the only one that names what
 						// to change (#5057).
-						if isRequestScopedComboError(ue) {
-							noteRequestScoped(&firstRequestScoped, ue)
+						if isRequestScopedComboError(ue, triggers) {
+							noteRequestScoped(&firstRequestScoped, ue, triggers)
 							log.Info("combo", "request-scoped rejection, next member",
 								"status", ue.StatusCode, "provider", modelInfo.Provider, "model", modelInfo.Model)
 							retry.note(ue)
 							lastErr = ue
 							break
 						}
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if isModelBreakerRefusal(ue) {
+							log.Warn("combo", "model breaker refused, advancing to next member",
+								"provider", modelInfo.Provider, "model", modelInfo.Model, "conn", connID)
+							retry.note(ue)
+							lastErr = ue
+							break
+						}
+						if triggers[ue.StatusCode] {
 							if isComboGatewayFault(ue) {
 								// recordModelCooldown above already parked this
 								// model on this connection. Keep the account in
@@ -507,12 +550,12 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			if entrySuccess || ctx.Err() != nil {
 				return
 			}
-			if noReplay || isGuardrailBlock(lastErr) {
+			if noReplay || isGuardrailBlock(lastErr) || isHookRejection(lastErr) {
 				// See handleComboFallback: a policy refusal ends the turn.
 				break
 			}
 		}
-		if noReplay || isGuardrailBlock(lastErr) {
+		if noReplay || isGuardrailBlock(lastErr) || isHookRejection(lastErr) {
 			break
 		}
 

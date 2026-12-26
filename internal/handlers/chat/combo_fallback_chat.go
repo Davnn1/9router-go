@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"9router/proxy/internal/db"
@@ -17,6 +18,42 @@ import (
 	"9router/proxy/internal/tokensaver"
 	"9router/proxy/internal/translator"
 )
+
+// comboVisited is the set of combos this turn has already dispatched. The
+// turn and its hedged member share one set: a clone taken when the hedge was
+// armed misses every mark the turn makes after that, so both could dispatch
+// the same fallback combo — two upstream spends for one answer.
+type comboVisited struct {
+	mu  sync.Mutex
+	set map[string]bool
+}
+
+func newComboVisited() *comboVisited { return &comboVisited{set: make(map[string]bool)} }
+
+func (v *comboVisited) mark(name string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.set[name] = true
+}
+
+func (v *comboVisited) marked(name string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.set[name]
+}
+
+// claim marks name as dispatched and reports whether this caller is the one
+// that gets to dispatch it: the check and the mark are one atomic step, so a
+// raced sibling cannot dispatch the same combo between them.
+func (v *comboVisited) claim(name string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.set[name] {
+		return false
+	}
+	v.set[name] = true
+	return true
+}
 
 // handleComboFallback iterates through combo model entries, trying each one.
 // Auto-capability-switch: floats vision/pdf-capable models to the front.
@@ -46,7 +83,10 @@ func (h *ChatHandler) handleComboFallback(ctx context.Context, w http.ResponseWr
 	h.handleComboFallbackWithVisited(ctx, cw, body, comboModels, strategy, isStream, translateResponse, comboName, stickyLimit, nil, true, adapterModels...)
 }
 
-func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *committedResponseWriter, body []byte, comboModels []string, strategy string, isStream bool, translateResponse bool, comboName string, stickyLimit int, visited map[string]bool, isRoot bool, adapterModels ...string) {
+func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *committedResponseWriter, body []byte, comboModels []string, strategy string, isStream bool, translateResponse bool, comboName string, stickyLimit int, visited *comboVisited, isRoot bool, adapterModels ...string) {
+	if visited == nil {
+		visited = newComboVisited()
+	}
 	var lastErr *upstreamError
 	// firstRequestScoped is the first member failure that names the request
 	// rather than the account. When every member refuses, that refusal is the
@@ -59,7 +99,15 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 	// provider-injected in-band error frame. The chain must stop: no failover
 	// to subsequent models, no retry pass.
 	var inbandError bool
+	// triggers is this combo's effective fallback trigger set: the per-combo
+	// override (Portkey's on_status_codes) when the combo row carries one,
+	// else the global providers.RetryableStatusCodes map.
+	triggers := h.comboFallbackTriggerSet(ctx, comboName)
 	var retry passRetry
+	// flakyRetries counts the anti-flaky guard's retries this pass: a
+	// degenerate 200 re-dispatched to another account of the same model.
+	// The cap fails the guard open, so the last flaky response is served.
+	var flakyRetries int
 	responseTimeout, timeoutGrace := h.comboTimeoutPolicy(ctx, comboName)
 	modelTimedOut := false
 	// Connections that failed with a retryable status this request; remaining
@@ -124,6 +172,8 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			prefixToNode, _ := h.nodePrefixToIDMap()
 			models = prefs.reorder(models, prefixToNode, h.providerSortMetrics(prefs.Sort))
 		}
+		// The order is final: record the routing decision beside the request.
+		recordRouteDecision(ctx, comboName, strategy, comboModels, models)
 	}
 
 	// If every model fails, retry the whole pass once after a bounded
@@ -146,6 +196,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			firstRequestScoped = nil
 			retry.reset()
 			excludeIDs = nil
+			flakyRetries = 0
 		}
 
 		// The entry tried last is the last one this pass can actually send a
@@ -156,7 +207,18 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 		// pass itself takes out of reach stops counting as the last one.
 		lastTried := newComboLastTried(ctx, h, models)
 
+		// The delayed hedge spends the member that races beside this one, so
+		// the loop must not send it again (opt82 raced members are decided:
+		// winner, loser, or failed).
+		hedgeSpent := -1
+		// At most one hedge per turn: a second one would pay for two extra
+		// upstream requests inside a single answer.
+		hedged := false
+
 		for i, entry := range models {
+			if i == hedgeSpent {
+				continue
+			}
 			modelInfo := h.resolveModelEntry(ctx, entry)
 			if modelInfo == nil {
 				continue
@@ -171,27 +233,65 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				}
 				continue
 			}
+			// Skip members whose per-model breaker is already open instead of
+			// fanning out across every connection for the same cooling model.
+			if !handlerutil.IsProbeContext(ctx) && !modelBreakerAllowed(modelInfo.Provider, modelInfo.Model) {
+				retryAfter, _ := modelBreakerRetryAfter(modelInfo.Provider, modelInfo.Model)
+				ue := modelBreakerUnavailable(retryAfter)
+				log.Warn("combo", "model breaker open, skipping member",
+					"provider", modelInfo.Provider, "model", modelInfo.Model, "retryAfter", retryAfter.String())
+				retry.note(ue)
+				lastErr = ue
+				continue
+			}
 
 			candidateCtx := ctx
 			var seatBudgetMs int
 			if settings != nil {
 				seatBudgetMs = settings.SeatAttemptBudgetMs
 				if settings.ProviderOverrides != nil {
-					if ov, ok := settings.ProviderOverrides[modelInfo.Provider]; ok && ov.SeatBudgetMs > 0 {
-						seatBudgetMs = ov.SeatBudgetMs
+					if ov, ok := settings.ProviderOverrides[modelInfo.Provider]; ok {
+						if ov.SeatBudgetMs > 0 {
+							seatBudgetMs = ov.SeatBudgetMs
+						}
+						candidateCtx = attachProviderRetryPolicy(candidateCtx, ov)
 					}
 				}
 			}
 			if seatBudgetMs > 0 {
 				candidateCtx = internalproxy.WithSeatBudget(candidateCtx, seatBudgetMs)
 			}
-			candidateWriter := http.ResponseWriter(cw)
+			// The raced member's own context: the gate cancels it when the
+			// hedged member answers first, which is the only way a streaming
+			// member's upstream request is cut off mid-answer.
+			candidateCtx, candidateCancel := context.WithCancel(candidateCtx)
+			defer candidateCancel()
+			// Delayed hedge (opt82): both members of a race write through
+			// this gate, which relays the first bytes to the client and
+			// cancels the loser. It stays transparent until a race is armed.
+			hedge := newComboHedgeRace(cw, candidateCancel)
+			defer hedge.stop()
+			candidateWriter := http.ResponseWriter(hedge.primaryWriter())
 			// The candidate tried last keeps the global deadline: the response
 			// timeout only advances a combo, it never makes one fail sooner
 			// than it would without the setting (#744).
 			var timeoutGate *comboResponseTimeout
-			if responseTimeout > 0 && !isLastModel {
-				timeoutGate = newComboResponseTimeout(ctx, cw, responseTimeout)
+			// A streaming member that sends no response within
+			// comboFirstResponseWindow is abandoned for the next one (Pro
+			// pro.19 opt78). The default only fills in when the operator
+			// left this combo's firstTokenTimeoutMs unset, and the gate is
+			// disarmed by the first byte, so a stream that has begun is
+			// never cut. Non-streaming members are not armed: their headers
+			// and body arrive together, so a first-response bound there
+			// would only shorten a healthy slow answer.
+			window := responseTimeout
+			if window <= 0 && isStream {
+				window = comboFirstResponseWindow
+			}
+			if window > 0 && !isLastModel {
+				// The hedge and the timeout gate share one writer face: the
+				// first-response bound must not cut a stream the hedge won.
+				timeoutGate = newComboResponseTimeout(candidateCtx, hedge.primaryWriter(), window)
 				defer timeoutGate.finish()
 				candidateCtx, candidateWriter = timeoutGate.ctx, timeoutGate
 			}
@@ -204,6 +304,11 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			// memberCap bounds the failed accounts this entry may spend before
 			// the combo moves on; 0 keeps the exhaustive ten-connection walk.
 			memberCap := db.ComboMemberAttemptCapFor(settings, modelInfo.Provider)
+			// The trim is a pure function of (body, entry, adapterModels), none
+			// of which the walk changes: compute it once per entry, not once per
+			// connection attempt. The per-attempt unmarshal stays — applyJailbreak
+			// mutates the decoded map, so a fresh parse per attempt is load-bearing.
+			upstreamBodyJSON := adapterTrimmedBody(body, entry, adapterModels)
 			// Try up to 10 connections for this model entry
 			for connAttempt := 0; connAttempt < 10; connAttempt++ {
 				// The cap counts failed accounts, not iterations: a connection
@@ -273,7 +378,6 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				}
 
 				var upstreamBody map[string]any
-				upstreamBodyJSON := adapterTrimmedBody(body, entry, adapterModels)
 
 				if err := json.Unmarshal(upstreamBodyJSON, &upstreamBody); err != nil {
 					handlerutil.WriteJSONError(cw, http.StatusBadRequest, "failed to parse request body")
@@ -292,6 +396,29 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				targetWriter := candidateWriter
 				var streamPeeker *internalproxy.StreamContentPeeker
 				customJSON := isCustomJSONConn(connData)
+				if customJSON && hedge.isArmed() {
+					if hedge.wonByHedge() {
+						// The hedged member already answered the client, so
+						// sending the business call now would repeat its
+						// operation: the turn is over.
+						entrySuccess = true
+						break
+					}
+					// A custom JSON node is a business call whose operation
+					// may not be repeated, so a second member may never be
+					// sent beside it.
+					hedge.abort()
+				}
+				if !hedged && !customJSON && comboHedgeArms(isStream, i, len(models), responseTimeout) {
+					next := models[i+1 : i+2]
+					// The hedge shares the turn's visited set: a clone taken
+					// here would miss the fallback marks the turn makes after
+					// arming, so both could dispatch the same fallback combo.
+					hedge.arm(ctx, responseTimeout, func(hedgeCtx context.Context) {
+						h.handleComboFallbackWithVisited(hedgeCtx, newCommittedResponseWriter(hedge.hedgeWriter()), body, next, strategy, isStream, translateResponse, comboName, stickyLimit, visited, false, adapterModels...)
+					})
+					hedged = true
+				}
 				// The response timeout advances a combo to the next member,
 				// which for a business endpoint would replay its operation.
 				// Its member runs to completion instead; a gate that already
@@ -303,7 +430,11 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				// like the last member's rather than probed for a fallback that
 				// would replay the business request.
 				if !isStream {
-					fwdCtx = internalproxy.WithZeroContentProbe(candidateCtx, !isLastModel && !customJSON)
+					fwdCtx = internalproxy.WithZeroContentProbe(candidateCtx, !isLastModel && !customJSON && flakyRetries < antiFlakyRetryCap)
+					// The retry count rides on the headers of the answer that
+					// finally reaches the client, so it is stamped before the
+					// retrying attempt is dispatched.
+					noteAntiFlakyRetry(cw, flakyRetries)
 				} else if !isLastModel && !customJSON {
 					streamPeeker = internalproxy.NewStreamContentPeeker(candidateWriter)
 					targetWriter = streamPeeker
@@ -337,7 +468,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						}
 					}
 				}
-				RecordAttemptFromContext(ctx, connID, connObjName(picked), modelInfo.Provider, modelInfo.Model, 0, fwdErr, time.Since(attemptStart).Milliseconds())
+				RecordAttemptFromContext(ctx, connID, connObjName(picked), modelInfo.Provider, modelInfo.Model, 0, redactStructuredTOSError(modelInfo.Provider, fwdErr), time.Since(attemptStart).Milliseconds())
 				if fwdErr != nil && connID != "" {
 					tried = append(tried, connID)
 				}
@@ -387,7 +518,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 							}
 						}
 						h.recordModelCooldown(ctx, modelInfo.Provider, modelInfo.Model, connID, ue)
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if triggers[ue.StatusCode] {
 							h.comboLockRetryable(ctx, &excludeIDs, connID, modelInfo.Provider, modelInfo.Model, ue)
 						}
 						retry.note(ue)
@@ -402,9 +533,13 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					}
 					var zcErr *internalproxy.ZeroContentError
 					if errors.As(fwdErr, &zcErr) {
-						log.Warn("combo", "zero usable content, falling back to next model", "provider", modelInfo.Provider, "model", modelInfo.Model)
+						// Anti-flaky guard: a finished 200 that is empty
+						// or degenerate is retried on another account of
+						// the same model (tried already excludes this one).
+						flakyRetries++
+						log.Warn("combo", "flaky 200 intercepted, retrying on another account", "provider", modelInfo.Provider, "model", modelInfo.Model, "conn", connID, "reason", zcErr.Reason, "retries", flakyRetries)
 						lastErr = &upstreamError{StatusCode: http.StatusOK, Body: zcErr.Body}
-						break
+						continue
 					}
 					if ctx.Err() != nil {
 						// The gateway's own bound expiring is a 504, not a 499:
@@ -419,7 +554,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						lastErr = &upstreamError{StatusCode: StatusClientClosedRequest, Body: []byte(clientClosedBody)}
 						break
 					}
-					if isGuardrailBlock(fwdErr) {
+					if isGuardrailBlock(fwdErr) || isHookRejection(fwdErr) {
 						// A policy refusal is final: every other connection and
 						// model in the combo would receive the same prompt and
 						// answer with the same refused content, so continuing
@@ -457,6 +592,14 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					}
 					var ue *upstreamError
 					if errors.As(fwdErr, &ue) {
+						// A structured Antigravity ToS verdict applies to the account,
+						// not to this request: park it even when this combo's fallback
+						// triggers exclude 403.
+						if h.quarantineAntigravityTOS(ctx, modelInfo.Provider, connID, ue) {
+							retry.note(ue)
+							lastErr = ue
+							continue
+						}
 						// A 410 naming a dead model is a routing fact, not an account
 						// fault: every connection to this provider answers the same
 						// way. Record it, then leave this entry for the next combo
@@ -500,15 +643,22 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						// advance to the next combo member instead of re-sending
 						// here, and keep the first such refusal as the terminal
 						// error — it is the only one that names what to change.
-						if isRequestScopedComboError(ue) {
-							noteRequestScoped(&firstRequestScoped, ue)
+						if isRequestScopedComboError(ue, triggers) {
+							noteRequestScoped(&firstRequestScoped, ue, triggers)
 							log.Info("combo", "request-scoped rejection, next member",
 								"status", ue.StatusCode, "provider", modelInfo.Provider, "model", modelInfo.Model)
 							retry.note(ue)
 							lastErr = ue
 							break
 						}
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if isModelBreakerRefusal(ue) {
+							log.Warn("combo", "model breaker refused, advancing to next member",
+								"provider", modelInfo.Provider, "model", modelInfo.Model, "conn", connID)
+							retry.note(ue)
+							lastErr = ue
+							break
+						}
+						if triggers[ue.StatusCode] {
 							if isComboGatewayFault(ue) {
 								// recordModelCooldown above already parked this
 								// model on this connection. Keep the account in
@@ -538,6 +688,17 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				entrySuccess = true
 				break
 			}
+			if hedge.settle() {
+				hedgeSpent = i + 1
+			}
+			if hedge.wonByHedge() {
+				// The hedged member answered first: the client already has
+				// its stream, this candidate's output is discarded, and
+				// its upstream request was cancelled by the race. Nothing
+				// below may run — the loser never served a byte, so its
+				// failure must not cool the account or bench the model.
+				return
+			}
 			if timeoutGate != nil && timeoutGate.finish() && ctx.Err() == nil {
 				lastErr = comboTimeoutError()
 				modelTimedOut = true
@@ -556,14 +717,14 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			if entrySuccess || ctx.Err() != nil {
 				return
 			}
-			if noReplay || isGuardrailBlock(lastErr) {
+			if noReplay || isGuardrailBlock(lastErr) || isHookRejection(lastErr) {
 				// A policy refusal ends the whole turn, not just this entry: the
 				// next model would be sent the same prompt and answer with the
 				// same refused content.
 				break
 			}
 		}
-		if noReplay || isGuardrailBlock(lastErr) {
+		if noReplay || isGuardrailBlock(lastErr) || isHookRejection(lastErr) {
 			break
 		}
 
@@ -580,12 +741,9 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 
 	if lastErr != nil && isRetryableComboError(lastErr) {
 		if fallbackCombos := h.comboFallbackCombos(ctx, comboName); len(fallbackCombos) > 0 {
-			if visited == nil {
-				visited = make(map[string]bool)
-			}
-			visited[comboName] = true
+			visited.mark(comboName)
 			for _, fbComboName := range fallbackCombos {
-				if visited[fbComboName] {
+				if visited.marked(fbComboName) {
 					continue
 				}
 				if h.Repo == nil {
@@ -627,18 +785,20 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				}
 				strat, sticky, _ := h.resolveComboRouting(ctx, combo.Name, combo.Strategy)
 
-				nextVisited := make(map[string]bool, len(visited)+1)
-				for k, v := range visited {
-					nextVisited[k] = v
-				}
-				nextVisited[fbComboName] = true
-
 				if cw.IsCommitted() {
 					return
 				}
+				// The claim is atomic with the mark, so a raced sibling
+				// (the hedge member) that dispatches the same fallback
+				// combo cannot slip between the check and this dispatch.
+				// Claiming at the dispatch point, not at the check above,
+				// keeps a repo miss from spending the combo.
+				if !visited.claim(fbComboName) {
+					continue
+				}
 				clearRouteHeaders(cw)
 
-				h.handleComboFallbackWithVisited(ctx, cw, body, flattened, strat, isStream, translateResponse, fbComboName, sticky, nextVisited, false, adapterModels...)
+				h.handleComboFallbackWithVisited(ctx, cw, body, flattened, strat, isStream, translateResponse, fbComboName, sticky, visited, false, adapterModels...)
 				if cw.IsCommitted() {
 					return
 				}

@@ -279,6 +279,24 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				continue
 			}
 
+			// xAI file transcription: the native Grok wire takes
+			// model-first, file-last multipart at a fixed base URL, so
+			// the OpenAI-compatible rebuild cannot serve it (upstream
+			// sttCore.js transcribeXai, daba1e00).
+			if isTranscriptionEndpoint(endpoint) && (subInfo.Provider == "xai") {
+				laneErr := h.handleXaiSTT(w, r, body, subInfo)
+				if laneErr == nil {
+					return
+				}
+				lastErr = laneErr.Error()
+				lastStatus = http.StatusBadGateway
+				var stErr *xaiSTTError
+				if errors.As(laneErr, &stErr) {
+					lastStatus = stErr.status
+				}
+				continue
+			}
+
 			conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), subInfo.Provider, subInfo.ConnectionID, nil, subInfo.Model)
 			if err != nil || conn == nil {
 				lastErr = fmt.Sprintf("no connection for %s", subInfo.Provider)
@@ -421,6 +439,16 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 					errText = resp.Status
 				}
 				log.Warn("media", "upstream combo error", "endpoint", endpoint, "provider", subInfo.Provider, "model", subInfo.Model, "conn", conn.ID[:min(8, len(conn.ID))], "status", resp.StatusCode, "body", errText)
+				// Park the failed seat the way tryMediaForwardConn does:
+				// classify the error, then lock the connection for this
+				// model so the next request skips the dead seat instead of
+				// paying its upstream round trip again.
+				backoff := 0
+				if conn != nil && h.Repo != nil {
+					backoff = h.Repo.GetConnectionBackoffLevel(r.Context(), conn.ID)
+				}
+				snippet := string(errBody[:min(500, len(errBody))])
+				classification := providers.ClassifyErrorForProvider(resp.StatusCode, snippet, backoff, subInfo.Provider, errBody)
 				// Upstream parity (videoGeneration CREATE_ROTATION_STATUSES):
 				// billable video creation must not rotate on 5xx — the job
 				// may already exist upstream. Auth/quota errors rotate.
@@ -428,6 +456,10 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 					lastErr = fmt.Sprintf("upstream status %d: %s", resp.StatusCode, errText[:min(200, len(errText))])
 					lastStatus = resp.StatusCode
 					break
+				}
+				if classification.ShouldFallback && conn != nil && h.Repo != nil && !handlerutil.IsProbeContext(r.Context()) {
+					cooldownSec := max(classification.CooldownMs/1000, 1)
+					_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, mediaFailureLockModel(endpoint, subInfo.Provider, subInfo.Model), cooldownSec, classification.NewBackoffLevel)
 				}
 				lastErr = fmt.Sprintf("upstream status %d: %s", resp.StatusCode, errText[:min(200, len(errText))])
 				lastStatus = resp.StatusCode
@@ -611,6 +643,21 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	if isTranscriptionEndpoint(endpoint) && (modelInfo.Provider == "gemini" || modelInfo.Provider == "gm") {
 		if err := h.handleGeminiSTT(w, r, body, modelInfo); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+
+	// xAI file transcription: the native Grok wire takes model-first,
+	// file-last multipart at a fixed base URL, so the OpenAI-compatible
+	// rebuild cannot serve it (upstream sttCore.js transcribeXai, daba1e00).
+	if isTranscriptionEndpoint(endpoint) && (modelInfo.Provider == "xai") {
+		if err := h.handleXaiSTT(w, r, body, modelInfo); err != nil {
+			var stErr *xaiSTTError
+			if errors.As(err, &stErr) {
+				handlerutil.WriteJSONError(w, stErr.status, stErr.message)
+			} else {
+				handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
+			}
 		}
 		return
 	}

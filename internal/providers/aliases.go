@@ -86,10 +86,19 @@ var ProviderAliasMap = map[string]string{
 	// Combo members and provider-scoped settings written under the legacy id
 	// would otherwise resolve to a provider that has no connections left after
 	// MigrateLegacyProviderIDs runs, so the member is skipped mid-fallback.
-	"kimi-coding": "kimi",
-	"kr":          "kiro",
-	"mimo":        "xiaomi-mimo",
-	"mm":          "minimax",
+	"kimi-coding":       "kimi",
+	"kr":                "kiro",
+	"mimo":              "xiaomi-mimo",
+	"mm":                "minimax",
+	"orca":              "orcarouter",
+	"cgt":               "chatgpt",
+	"chatgpt-plan":      "chatgpt",
+	"siwc":              "chatgpt",
+	"wb":                "workbuddy",
+	"work-buddy":        "workbuddy",
+	"tencent-workbuddy": "workbuddy",
+	"cmc-go":            "commandcode-go",
+	"gaip":              "google-ai-plan",
 	// MiniMax Code (mcode). Upstream publishes the China entry as "mm", which
 	// this table already carries for the API-key `minimax` provider and which
 	// therefore keeps resolving there; `mmc` is the unambiguous prefix for the
@@ -158,6 +167,7 @@ var ProviderAliasMap = map[string]string{
 	// (open-sse/services/model.js:16-19). Verified against upstream:
 	// resolveProviderAlias("tr") === "tokenrouter".
 	"tr":       "tokenrouter",
+	"totu":     "totu-ai",
 	"marscode": "trae",
 	"voyage":   "voyage-ai",
 	"vx":       "vertex",

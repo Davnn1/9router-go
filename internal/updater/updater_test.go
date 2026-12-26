@@ -746,8 +746,11 @@ func TestCheckUpdate_ManifestWithoutDigestFallsThroughToReleaseDigest(t *testing
 	if info.SHA256 != digest {
 		t.Errorf("SHA256 = %q, want the release digest %q", info.SHA256, digest)
 	}
-	if info.Source != "github_releases" {
-		t.Errorf("Source = %q, want github_releases", info.Source)
+	if info.Source != "manifest" {
+		// opt85: the manifest's version is the pin, so the answer's
+		// authority is the manifest even when the digest (and only
+		// the digest) was filled from the release feed.
+		t.Errorf("Source = %q, want manifest: the pin is the answer, the feed only fills the digest", info.Source)
 	}
 	if !info.HasUpdate || info.LatestVersion != "1.9.7" {
 		t.Fatalf("expected 1.9.7 to be reported as available, got %+v", info)
@@ -877,5 +880,48 @@ func TestCheckUpdate_ManifestWithoutDigestServesAsFallbackWhenGitHubFails(t *tes
 	}
 	if cached := GetCachedInfo(); cached == nil || cached.LatestVersion != "1.9.7" {
 		t.Errorf("cached info = %+v, want LatestVersion 1.9.7", cached)
+	}
+}
+
+func TestRecoverInterruptedSwap_RestoresBinaryAfterCrash(t *testing.T) {
+	stub := stubRunningBinary(t, []byte("GOOD_RUNNING_BINARY"))
+	if err := os.Rename(stub, stub+".old"); err != nil {
+		t.Fatalf("move stub aside to simulate the crash: %v", err)
+	}
+	if err := os.WriteFile(stub+".new", []byte("STALE_STAGED_IMAGE"), 0o755); err != nil {
+		t.Fatalf("write stale staged image: %v", err)
+	}
+
+	RecoverInterruptedSwap()
+
+	got, err := os.ReadFile(stub)
+	if err != nil {
+		t.Fatalf("read restored binary: %v", err)
+	}
+	if string(got) != "GOOD_RUNNING_BINARY" {
+		t.Errorf("binary at exec path = %q, want restored image", got)
+	}
+	if _, err := os.Stat(stub + ".old"); !os.IsNotExist(err) {
+		t.Errorf("exec path + .old still present after recovery (stat err %v)", err)
+	}
+	if _, err := os.Stat(stub + ".new"); !os.IsNotExist(err) {
+		t.Errorf("stale exec path + .new still present after recovery (stat err %v)", err)
+	}
+}
+
+func TestRecoverInterruptedSwap_NoOpWhenBinaryPresent(t *testing.T) {
+	stub := stubRunningBinary(t, []byte("CURRENT_RUNNING_BINARY"))
+	if err := os.WriteFile(stub+".old", []byte("OLD_BACKUP"), 0o755); err != nil {
+		t.Fatalf("write leftover backup: %v", err)
+	}
+
+	RecoverInterruptedSwap()
+
+	got, err := os.ReadFile(stub)
+	if err != nil {
+		t.Fatalf("read binary: %v", err)
+	}
+	if string(got) != "CURRENT_RUNNING_BINARY" {
+		t.Errorf("binary at exec path = %q, want it left untouched", got)
 	}
 }

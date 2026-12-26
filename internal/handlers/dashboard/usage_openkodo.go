@@ -54,10 +54,10 @@ func fetchOpenKodoUsage(ctx context.Context, apiKey string) usageResult {
 
 	usedPct := func(field string, used, limit float64) float64 {
 		if v, ok := usageFiniteNum(d[field]); ok {
-			return clampPercent(v)
+			return openKodoClampPercent(v)
 		}
 		if limit > 0 {
-			return clampPercent(used / limit * 100)
+			return openKodoClampPercent(used / limit * 100)
 		}
 		return 0
 	}
@@ -103,7 +103,7 @@ func fetchOpenKodoUsage(ctx context.Context, apiKey string) usageResult {
 	if mw, ok := d["model_window"].(map[string]any); ok {
 		used, limit := numFromMap(mw, "used"), numFromMap(mw, "limit")
 		if limit > 0 {
-			usedShare := clampPercent(used / limit * 100)
+			usedShare := openKodoClampPercent(used / limit * 100)
 			label := "Requests / 5h"
 			if model := strings.TrimSpace(psdStr(mw, "model")); model != "" {
 				label += " · " + model
@@ -125,7 +125,7 @@ func fetchOpenKodoUsage(ctx context.Context, apiKey string) usageResult {
 	return usageResult{plan: plan, quotas: quotas}
 }
 
-func clampPercent(v float64) float64 {
+func openKodoClampPercent(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
 	}

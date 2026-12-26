@@ -1,6 +1,7 @@
 package translator
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -23,7 +24,12 @@ import (
 // messages, so growing the system field with every reminder re-bills the whole
 // history each turn. An adjacent user turn keeps the earlier prefix byte-stable.
 // Only a turn with no neighbouring user turn falls back to the system field.
-func liftMidArraySystemTurns(req map[string]any, messages []any) ([]any, bool) {
+//
+// anthropicLane gates the directive exemption: only Anthropic places a
+// directive turn mid-history. Claude Code also stamps output_config on turns
+// that carry text, and any other Messages provider rejects those at the
+// discriminator ("Expected 'user' | 'assistant' at messages.<n>.role").
+func liftMidArraySystemTurns(req map[string]any, messages []any, anthropicLane bool) ([]any, bool) {
 	var kept []any
 	var moved, pending []string
 	changed := false
@@ -46,7 +52,7 @@ func liftMidArraySystemTurns(req map[string]any, messages []any) ([]any, bool) {
 			kept = append(kept, mRaw)
 			continue
 		}
-		if _, directive := msg["output_config"]; directive {
+		if _, directive := msg["output_config"]; directive && anthropicLane {
 			kept = append(kept, mRaw)
 			continue
 		}
@@ -73,6 +79,49 @@ func liftMidArraySystemTurns(req map[string]any, messages []any) ([]any, bool) {
 		appendClaudeSystemText(req, strings.Join(moved, "\n\n"))
 	}
 	return kept, true
+}
+
+// midConversationSystemModelRE are the models that accept a mid-history
+// role:"system" turn behind the beta (upstream MID_CONVERSATION_SYSTEM_MODEL).
+var midConversationSystemModelRE = regexp.MustCompile(`^claude-(opus|fable|sonnet-5-5|haiku-5-5)`)
+
+// shouldUseMidConversationSystem reports whether the body's mid-history system
+// turns may stay: newer Claude models accept them behind the
+// mid-conversation-system beta, and only when the shape is one Anthropic
+// accepts — a top-level system prompt, tools, the model capability, and at
+// least one real user turn before the first system message (upstream
+// shouldUseMidConversationSystem, decolua/9router 85e9243f).
+func shouldUseMidConversationSystem(req map[string]any, model string) bool {
+	var hasSystem bool
+	switch sys := req["system"].(type) {
+	case string:
+		hasSystem = strings.TrimSpace(sys) != ""
+	case []any:
+		hasSystem = len(sys) > 0
+	}
+	tools, _ := req["tools"].([]any)
+	hasTools := len(tools) > 0
+	messages, _ := req["messages"].([]any)
+	firstSystem := -1
+	for i, raw := range messages {
+		if msg, ok := raw.(map[string]any); ok {
+			if role, _ := msg["role"].(string); role == "system" {
+				firstSystem = i
+				break
+			}
+		}
+	}
+	if firstSystem <= 0 {
+		return false
+	}
+	for _, raw := range messages[:firstSystem] {
+		if msg, ok := raw.(map[string]any); ok {
+			if role, _ := msg["role"].(string); role == "user" {
+				return hasSystem && hasTools && midConversationSystemModelRE.MatchString(strings.ToLower(model))
+			}
+		}
+	}
+	return false
 }
 
 // appendClaudeUserText appends system-reminder text blocks to a user turn. They

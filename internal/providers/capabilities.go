@@ -82,6 +82,24 @@ func (c Capabilities) CanForceToolChoice() bool {
 	return c.ForcedToolChoice == nil || *c.ForcedToolChoice
 }
 
+// providerCapsTable returns the static capability table for a provider id,
+// accepting the published alias (/v1/models prefixes ids with
+// GetProviderAlias, e.g. "mmc" for minimax-code) as well as the canonical
+// key the tables are written under. Same canonicalization the token-limit
+// lookup does via providerCapabilityKeys: without it an alias-keyed lookup
+// silently skipped the provider's own rows and fell to the model-name
+// patterns, which advertise a different wire shape.
+func providerCapsTable(provider string) (map[string]Capabilities, bool) {
+	if pCaps, ok := providerCapabilities[provider]; ok {
+		return pCaps, true
+	}
+	if canonical := ResolveAlias(provider); canonical != provider {
+		pCaps, ok := providerCapabilities[canonical]
+		return pCaps, ok
+	}
+	return nil, false
+}
+
 // GetCapabilitiesForModel resolves capabilities using the fallback chain.
 func GetCapabilitiesForModel(provider, model string) Capabilities {
 	if model == "" {
@@ -110,19 +128,20 @@ func GetCapabilitiesForModel(provider, model string) Capabilities {
 	// model is declared on. It must not inherit the /alpha/generate block below,
 	// whose single-lane assumptions (1M window for everything, the CLI thinking
 	// writer) are exactly what this provider exists to correct.
+	if isCommandCodeGoProvider(provider) {
+		res := commandCodeGoCapabilities(model)
+		storeCapsCache(key, res)
+		return res
+	}
 	if isCommandCodeGoatProvider(provider) {
 		res := commandCodeGoatCapabilities(model)
-		capsCacheMu.Lock()
-		capsCache[key] = res
-		capsCacheMu.Unlock()
+		storeCapsCache(key, res)
 		return res
 	}
 
 	if isCommandCodeProvider(provider) {
 		res := commandCodeCapabilities(model)
-		capsCacheMu.Lock()
-		capsCache[key] = res
-		capsCacheMu.Unlock()
+		storeCapsCache(key, res)
 		return res
 	}
 
@@ -141,7 +160,7 @@ func GetCapabilitiesForModel(provider, model string) Capabilities {
 
 	// 1b. Provider-specific override
 	if !resolved && provider != "" {
-		if pCaps, ok := providerCapabilities[provider]; ok {
+		if pCaps, ok := providerCapsTable(provider); ok {
 			if caps, ok := pCaps[model]; ok {
 				res = mergeCapabilities(DefaultCapabilities, caps)
 				resolved = true
@@ -222,8 +241,7 @@ func GetCapabilitiesForModel(provider, model string) Capabilities {
 	// node never has (no registry entry, no alias), so the reported case —
 	// studio/gemini-3.8-flash-tts on an operator-defined node — is reachable
 	// by name only. The same gap hits a builtin that carries a TTS id without
-	// declaring its kind (vertex, ag) and the eight mimo pairs on
-	// xiaomi-tokenplan / xmtp.
+	// declaring its kind (vertex, ag).
 	//
 	// The kind check is kept as a fallback for a classified id whose name
 	// carries no signal at all. Removing it breaks no test today, so it is
@@ -254,9 +272,7 @@ func GetCapabilitiesForModel(provider, model string) Capabilities {
 	// and the TTS rule.
 	LookupModelCapsOverride(provider, model).applyToCapabilities(&res)
 
-	capsCacheMu.Lock()
-	capsCache[key] = res
-	capsCacheMu.Unlock()
+	storeCapsCache(key, res)
 
 	return res
 }
@@ -272,7 +288,7 @@ func ExplicitToolSupport(provider, model string) bool {
 	if provider == "" || model == "" {
 		return false
 	}
-	caps, ok := providerCapabilities[provider]
+	caps, ok := providerCapsTable(provider)
 	if !ok {
 		return false
 	}

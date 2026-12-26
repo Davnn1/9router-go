@@ -16,8 +16,32 @@ import (
 	"9router/proxy/internal/providers"
 	internalproxy "9router/proxy/internal/proxy"
 	"9router/proxy/internal/proxy/executor"
+	"9router/proxy/internal/resilience"
 	"9router/proxy/internal/translator"
 )
+
+// forwardUpstream sends one request to the upstream provider, on the Claude
+// Code wire when this request rides it and on the shared transport otherwise.
+// Both answer with the same response and error shapes, so every caller below
+// reads them identically.
+func forwardUpstream(ctx context.Context, httpClient *http.Client, cfg *providers.ProviderConfig, provider, apiKey string, body []byte, isStream bool) (*http.Response, error) {
+	if claudeCodeWireEngaged(ctx, provider, cfg) {
+		return executor.ClaudeCodeWireForward(ctx, httpClient, cfg, apiKey, body, isStream)
+	}
+	return internalproxy.ForwardOpenAI(ctx, httpClient, cfg, apiKey, body, isStream)
+}
+
+// wireModelFromBody reads the resolved model the wire body carries — the id
+// the usageHistory row will name. An unparseable body prices nothing.
+func wireModelFromBody(body []byte) string {
+	var m struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(body, &m) != nil {
+		return ""
+	}
+	return m.Model
+}
 
 // forwardRequest sends the request to the upstream provider and streams/pipes the response.
 // upstreamClaude marks an upstream that answers in Claude Messages format (an
@@ -60,6 +84,15 @@ func (h *ChatHandler) forwardRequest(
 			body = sanitized
 		}
 	}
+	// The response write-back prices the turn with the same pair the ledger
+	// will: the body's model is the resolved id the usageHistory row names.
+	// The bytes.Contains gate keeps the decode off content chunks that cannot
+	// carry a model field.
+	if bytes.Contains(body, []byte(`"model"`)) {
+		if wireModel := wireModelFromBody(body); wireModel != "" {
+			ctx = translator.WithPricingSeed(ctx, provider, wireModel)
+		}
+	}
 	// Strict pattern validation: strip regex lookarounds and malformed patterns
 	// that OpenAI, DeepSeek, and strict JSON Schema validators reject with HTTP 400.
 	var bodyMap map[string]any
@@ -95,12 +128,12 @@ func (h *ChatHandler) forwardRequest(
 			Body:       []byte(`{"error":{"message":"provider temporarily unavailable","type":"server_error"}}`),
 		}
 	}
-	resp, err := internalproxy.ForwardOpenAI(ctx, httpClient, cfg, apiKey, body, isStream)
+	resp, err := forwardUpstream(ctx, httpClient, cfg, provider, apiKey, body, isStream) //nolint:bodyclose
 	if err != nil {
 		var upstreamErr *upstreamError
 		if errors.As(err, &upstreamErr) {
 			if rewritten, ok := executor.DowngradeRejectedToolChoice(body, upstreamErr.StatusCode, upstreamErr.Body); ok {
-				resp, err = internalproxy.ForwardOpenAI(ctx, httpClient, cfg, apiKey, rewritten, isStream) //nolint:bodyclose
+				resp, err = forwardUpstream(ctx, httpClient, cfg, provider, apiKey, rewritten, isStream) //nolint:bodyclose
 			}
 		}
 	}
@@ -114,8 +147,21 @@ func (h *ChatHandler) forwardRequest(
 	// The status is the provider's verdict, so report it before the error is
 	// translated — only provider-level failures may charge the breaker, and a
 	// 401 or 429 says something about the account rather than the provider.
-	h.resilienceReport(provider, cfg, resp.StatusCode)
-	release()
+	// The Retry-After travels with the 429 so the account's gate can be held
+	// for the window the upstream itself asked for.
+	h.resilienceReportWithRetryAfter(provider, cfg, resp.StatusCode, resp.Header.Get("Retry-After"))
+	// #2927: Reserve's contract holds the account slot for the duration of the
+	// request. For a stream that is when the relay ends, not when headers
+	// arrive — the generation runs on — so the slot releases when
+	// forwardRequest returns; a long stream holds its account slot, which is
+	// the documented tradeoff the concurrency cap exists to enforce.
+	// Registered before the body closer below, it runs after it: the response
+	// is fully consumed before the slot frees.
+	if isStream {
+		defer release()
+	} else {
+		release()
+	}
 
 	var bodyCloser io.Closer = resp.Body
 	defer func() {
@@ -148,24 +194,93 @@ func (h *ChatHandler) forwardRequest(
 		}
 		// Wrap with SSE stall detection
 		stallReader := internalproxy.NewStallReaderWithContext(ctx, resp.Body, cfg.ResolveStallTimeout(internalproxy.ResolveDefaultStallTimeout()), "upstream")
-		bodyCloser = stallReader
+		// The explicit interface type carries the recovery/continuation
+		// wrappers reassigned below.
+		var relay io.ReadCloser
+		relay = stallReader
+		bodyCloser = relay
+		// #2713: transparent recovery of a truncation that happens before
+		// any byte reaches the client (opt-in). The retry re-opens the same
+		// request on the same connection; once the holdback commits, every
+		// failure propagates exactly as before.
+		if resilience.StreamRecoveryEnabled() {
+			wireBody := body
+			relay = internalproxy.NewRecoverableStream(ctx, relay, func() (io.ReadCloser, error) {
+				// #2936: a reopen is a fresh upstream dial, so it passes the
+				// same admission control as the original request; the slot
+				// rides the returned body's Close. A refusal (breaker open or
+				// semaphore full) gives the recovery up, exactly as any other
+				// reopen failure does.
+				reopenRelease, allowed := h.resilienceAdmit(ctx, provider, cfg)
+				if !allowed {
+					return nil, fmt.Errorf("stream recovery reopen not admitted")
+				}
+				start := time.Now()
+				retry, err := forwardUpstream(ctx, httpClient, cfg, provider, apiKey, wireBody, true)
+				recordReopenAttempt(ctx, provider, wireBody, retry, err, time.Since(start))
+				if err != nil {
+					reopenRelease()
+					return nil, err
+				}
+				if retry.StatusCode != http.StatusOK {
+					_ = retry.Body.Close()
+					reopenRelease()
+					return nil, fmt.Errorf("stream recovery reopen status %d", retry.StatusCode)
+				}
+				return releaseOnCloseBody{ReadCloser: retry.Body, release: reopenRelease}, nil
+			})
+			bodyCloser = relay
+		}
 		if upstreamClaude && clientClaude {
 			// Claude client on a Claude upstream: the frames are already the
 			// client's format, so the passthrough lane relays them untouched.
-			return h.handleStreamResponse(ctx, w, stallReader, false, start, metrics)
+			return h.handleStreamResponse(ctx, w, relay, false, start, metrics)
 		}
 		if upstreamClaude {
 			// OpenAI client on a Messages upstream: translate every Claude
 			// event to an OpenAI chunk instead of relaying SSE the client
 			// cannot read.
-			return h.handleClaudeUpstreamStream(ctx, w, stallReader, start, metrics)
+			return h.handleClaudeUpstreamStream(ctx, w, relay, start, metrics)
 		}
-		return h.handleStreamResponse(ctx, w, stallReader, translateResponse, start, metrics)
+		// #2713: a genuine finish_reason "length" on the chat passthrough is
+		// extended with ONE bounded continuation on the same connection
+		// (opt-in); translated and Claude-wire lanes keep their own shape.
+		if !clientClaude && !translateResponse && resilience.LengthContinuationEnabled() {
+			if limit, eligible := internalproxy.LengthContinuationEligible(body); eligible {
+				relay = internalproxy.NewLengthContinuationStream(ctx, relay, func(rctx context.Context, contBody []byte) (io.ReadCloser, error) {
+					cont, err := forwardUpstream(rctx, httpClient, cfg, provider, apiKey, contBody, true)
+					if err != nil {
+						return nil, err
+					}
+					if cont.StatusCode != http.StatusOK {
+						_ = cont.Body.Close()
+						return nil, fmt.Errorf("length continuation status %d", cont.StatusCode)
+					}
+					return cont.Body, nil
+				}, body, limit)
+				bodyCloser = relay
+			}
+		}
+		return h.handleStreamResponse(ctx, w, relay, translateResponse, start, metrics)
 	}
 	if upstreamClaude && !clientClaude {
-		return h.handleClaudeUpstreamJSON(ctx, w, resp.Body, metrics)
+		return h.handleClaudeUpstreamJSON(ctx, w, bufferedNonStreamBody(ctx, cfg, resp, &bodyCloser), metrics)
 	}
-	return h.handleJSONResponse(ctx, w, resp.Body, translateResponse, metrics)
+	return h.handleJSONResponse(ctx, w, bufferedNonStreamBody(ctx, cfg, resp, &bodyCloser), translateResponse, metrics)
+}
+
+// bufferedNonStreamBody wraps a non-streaming upstream body in the same stall
+// watchdog the streaming branch arms when the upstream forced an event stream
+// onto the request: buffering that stream into a JSON reply must abort and
+// surface 502 when it stalls (#2322), not hang the client. A body that is not
+// an event stream is one document and needs no watchdog.
+func bufferedNonStreamBody(ctx context.Context, cfg *providers.ProviderConfig, resp *http.Response, bodyCloser *io.Closer) io.Reader {
+	if !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		return resp.Body
+	}
+	stall := internalproxy.NewStallReaderWithContext(ctx, resp.Body, cfg.ResolveStallTimeout(internalproxy.ResolveDefaultStallTimeout()), "upstream-nonstream")
+	*bodyCloser = stall
+	return stall
 }
 
 // handleClaudeUpstreamJSON serves a non-streaming Claude Messages response to a
@@ -176,6 +291,12 @@ func (h *ChatHandler) forwardRequest(
 func (h *ChatHandler) handleClaudeUpstreamJSON(ctx context.Context, w http.ResponseWriter, upstream io.Reader, metrics *streamMetrics) error {
 	body, err := io.ReadAll(io.LimitReader(upstream, constants.MaxUpstreamBodyBytes))
 	if err != nil {
+		// The watchdog aborted a stalled upstream mid-body (#2322): report
+		// 502 so combo fallback rotates instead of surfacing an opaque
+		// transport error.
+		if errors.Is(err, internalproxy.ErrStreamStall) {
+			return internalproxy.UpstreamFailure(http.StatusBadGateway, internalproxy.StalledWhileBuffering)
+		}
 		return fmt.Errorf("read upstream response body: %w", err)
 	}
 	if internalproxy.LooksLikeSSE(body) {
@@ -252,6 +373,20 @@ func (h *ChatHandler) handleClaudeUpstreamStream(ctx context.Context, w http.Res
 		translator.SetUsage(ctx, state.Usage)
 	}
 	if err != nil {
+		if !done {
+			// A mid-stream read failure (stall watchdog, RST, deadline) must
+			// end in-band: the 200 is already on the wire, so an OpenAI client
+			// left with a bare truncated chunk stream reads cut-off text as a
+			// complete answer. The error frame carries the closing [DONE]
+			// (issue #2920, mirroring sseCopier.abort).
+			code, message := internalproxy.ClassifyStreamAbort(err)
+			frame := internalproxy.BuildStreamErrorBytes(code, message, internalproxy.SSEFormatOpenAI)
+			_, _ = metrics.ResponseBuf.Write(frame)
+			_, _ = hw.Write(frame)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
 		return err
 	}
 	if !done {

@@ -74,6 +74,17 @@ func recordPersonaInjection(origTokens, savedTokens *int, beforeLen, afterLen in
 
 // claudeSessionIDFromBody reads the session id the cloak wrote into
 // metadata.user_id, so it can be echoed in x-claude-code-session-id.
+// claudeBetaBody parses the outbound body for the per-request beta assembly.
+// A nil map reads as "no body signals": the assembly then carries the
+// model-derived profile alone, which is the safe default.
+func claudeBetaBody(body []byte) map[string]any {
+	var req map[string]any
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil
+	}
+	return req
+}
+
 func claudeSessionIDFromBody(body []byte) string {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -82,6 +93,13 @@ func claudeSessionIDFromBody(body []byte) string {
 	meta, _ := req["metadata"].(map[string]any)
 	if meta == nil {
 		return ""
+	}
+	// LiteLLM's metadata.session_id (#2721): a client-named session id rides
+	// the same metadata object the Claude Code user_id does, and this one
+	// decode serves both. An explicit session_id wins over the parsed
+	// user_id shape.
+	if sid, _ := meta["session_id"].(string); sid != "" {
+		return sid
 	}
 	userID, _ := meta["user_id"].(string)
 	return extractClaudeSessionIdFromUserId(userID)

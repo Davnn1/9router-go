@@ -50,6 +50,14 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 	// parsed and stripped before translation so the client-only field never
 	// rides the translated body upstream.
 	prefs, body := takeProviderPreferences(body)
+	// Opt-in prompt templates (issue #2706), same seam as the chat lane: the
+	// expansion runs before translation so a template:// string content never
+	// reaches an upstream.
+	expanded, ok := h.expandChatTemplatesOr400(w, body)
+	if !ok {
+		return
+	}
+	body = expanded
 
 	// A "(level)" suffix is a request override, not part of the model id: it
 	// comes off the name before the name is resolved against the aliases and
@@ -78,6 +86,27 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 	if !h.enforceModelAccess(w, r, modelName) {
 		return
 	}
+	// A Claude Code compaction turn may name a separate compact model. Both
+	// models face the access gate before any dispatch: the request's own
+	// model passed above, its override here, so a restricted key cannot
+	// reach a model through the compaction lane it may not call directly.
+	// The header is private to the gateway, including on normal turns, so it
+	// comes off the request before anything downstream can read it. The
+	// outbound request builds its headers from the provider config and the
+	// context, never from this map, so the strip is the only guard needed.
+	compactModel := claudeCompactModel(r)
+	r.Header.Del(claudeCompactHeader)
+	if compactModel != "" {
+		if !h.enforceModelAccess(w, r, compactModel) {
+			return
+		}
+		// The context marker is the client's annotation of its own request,
+		// not part of the compact model's id (upstream strips it there too).
+		compactModel = stripModelContextMarker(compactModel)
+		log.Info("chat", "claude compaction turn routed to the compact model", "requested", reqBody.Model, "compact", compactModel)
+		modelName = compactModel
+		reqBody.Model = compactModel
+	}
 
 	// Pre-filter on raw body bytes: only decode/inspect conversation history
 	// for stalled tool loops when the request actually carries tool calls.
@@ -97,6 +126,11 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Error("chat", "resolve model failed", "error", err, "model", reqBody.Model)
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Model-based spend budget (#2718): the resolved model's ceiling refuses
+	// here, after model resolution and before any dispatch.
+	if h.enforceModelBudget(w, r, r.Context(), modelInfo, modelName) {
 		return
 	}
 
@@ -129,7 +163,7 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	if claudeNative {
 		translateResponse = false
-		body = translator.SanitizeClaudePassthrough(body, translator.ClaudeIntentionalPrefill(body))
+		body = translator.SanitizeClaudePassthroughFor(body, translator.ClaudeIntentionalPrefill(body), modelInfo.Provider, modelInfo.Model)
 		if providerCfg != nil && providerCfg.RequireClaudeToolType {
 			body = translator.DefaultClaudeToolType(body)
 		}
@@ -172,6 +206,9 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 		sessionID = claudeSessionIDFromBody(body)
 	}
 	ctx := handlerutil.WithSessionID(r.Context(), sessionID)
+	// #2712: the run tag rides the same context the session id does, so the
+	// usage bundle below persists it with the request's row.
+	ctx = handlerutil.WithRunTag(ctx, r.Header.Get(handlerutil.RunTagHeader))
 	// No header or metadata session: a conversation-bound target (free-pi)
 	// still needs its opening account pinned, so the body's own stable
 	// conversation identity takes the session slot. See withConversationSession.
@@ -181,16 +218,30 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 	// Same end-to-end bound as the Chat Completions path.
 	ctx, cancelDeadline := WithTotalRequestDeadline(ctx, h.totalRequestTimeout(ctx))
 	defer cancelDeadline()
+	// Exclusive-lease headers: the owner identity and the generation fence
+	// ride the request, and the lease it claims is released when the request
+	// ends (spec: src/lib/exclusiveLeaseIsolation.ts).
+	ctx, leaseErr := withExclusiveLeaseRequest(ctx, r, requestKey(r))
+	if leaseErr != nil {
+		writeLeaseRefusal(w, leaseErr)
+		return
+	}
+	defer releaseExclusiveLeaseFromContext(ctx)
 	// A Messages client's own beta flags have to reach the upstream: the
 	// registry list is the gateway's choice of betas, not the caller's. Without
 	// this the Chat Completions handler carried them and this one dropped them,
 	// so a Claude Code feature behind a beta it asked for was still refused.
 	ctx = handlerutil.WithClientAnthropicBeta(ctx, r.Header.Get("anthropic-beta"))
+	// The Claude OAuth fingerprint reads the caller's UA/X-App/beta and, for a
+	// native Claude Code client, its per-request ids.
+	ctx = handlerutil.WithClientFingerprintHeaders(ctx, r.Header)
 	// X-9Router-Token-Saver: off|0|false|bypass opts the whole request out of
 	// every token saver; the flag travels on ctx to applyTokenSavers.
 	if isTokenSaverBypassValue(r.Header.Get("X-9Router-Token-Saver")) {
 		ctx = WithTokenSaverBypass(ctx)
 	}
+	// Same per-request log-omission headers as the chat lane (#2691).
+	ctx = withLogOmission(ctx, r)
 	ctx = withProviderLimitState(ctx)
 	ctx = handlerutil.WithClientAnthropicVersion(ctx, r.Header.Get("anthropic-version"))
 	ctx = translator.WithRequestedModel(ctx, stripModelContextMarker(modelName))
@@ -205,6 +256,19 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 	// The parsed provider preferences ride ctx so the combo fallback loop
 	// can reapply the client's order after the operator's strategy ranked.
 	ctx = withProviderPreferences(ctx, prefs)
+	// Request-level routing tags (issue #2677): metadata.tags narrows the
+	// connection pool; they ride ctx like the provider steer.
+	ctx = withRoutingTags(ctx, resolveRequestRoutingTags(body))
+	// Tag-based spend budgets (#2716): a tag whose ceiling is spent refuses
+	// here, before any dispatch.
+	if h.enforceTagBudget(w, r, ctx) {
+		return
+	}
+	// Per-session budget and iteration caps (#2721): the same ceilings on the
+	// Messages lane, whose runaway loops are Claude Code agent sessions.
+	if h.enforceSessionCaps(w, r, ctx) {
+		return
+	}
 	// Body-size input estimate for streams whose upstream ignores
 	// include_usage: the translator falls back to it in the terminal usage
 	// block so the client's meter still moves. Inline base64 media makes the
@@ -227,6 +291,16 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 		if trimmed != nil {
 			workingBody = trimmed
 		}
+	}
+
+	// In-flight budget reservation (#2720): same hold the Chat Completions
+	// lane takes, against the working body the trim already shaped.
+	releaseBudgetHold, stop := h.reserveBudget(ctx, w, workingBody, modelInfo, modelName)
+	if stop {
+		return
+	}
+	if releaseBudgetHold != nil {
+		defer releaseBudgetHold()
 	}
 
 	requiredCaps := DetectRequiredCapabilities(body)
@@ -301,6 +375,8 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 // handleMessagesSingleModel forwards a translated Claude request for a single model.
 func (h *ChatHandler) handleMessagesSingleModel(ctx context.Context, w http.ResponseWriter, translatedReq map[string]any, modelInfo *ModelInfo, isStream bool, translateResponse bool) {
 	cw := newCommittedResponseWriter(w)
+	cw.stream = isStream
+	cw.responsesClient = translator.IsResponsesClient(ctx)
 	// The client's model id is the jailbreak key; rewrite the body to the
 	// resolved upstream model first, then inject against the original id.
 	requestedModel, _ := translatedReq["model"].(string)
@@ -320,7 +396,6 @@ func (h *ChatHandler) handleMessagesSingleModel(ctx context.Context, w http.Resp
 		}
 		var ue *upstreamError
 		if errors.As(result, &ue) {
-			cw.Header().Set("Content-Type", "application/json")
 			// Forward only Retry-After. ue.Header can also carry the failed
 			// upstream response's own framing headers (Content-Length,
 			// Transfer-Encoding); copying those makes the reply advertise a
@@ -333,6 +408,11 @@ func (h *ChatHandler) handleMessagesSingleModel(ctx context.Context, w http.Resp
 			if ra := clientRetryAfter(ue); ra != "" {
 				cw.Header().Set("Retry-After", ra)
 			}
+			if cw.stream {
+				writeSSEError(cw, ue.StatusCode, ue.Body)
+				return
+			}
+			cw.Header().Set("Content-Type", "application/json")
 			cw.WriteHeader(ue.StatusCode)
 			_, _ = cw.Write(ue.Body)
 			return

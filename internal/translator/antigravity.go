@@ -45,6 +45,9 @@ var antigravityRequestBlacklist = []string{
 // endpoint enforces a tiny separate quota bucket whenever requestType="agent"
 // is present, causing false 429 RESOURCE_EXHAUSTED on OMP harness payloads
 // even with quota remaining. So the agent path omits the field entirely.
+// Native trajectory labels are not a wrapper field: the Cloud Code envelope
+// rejects a top-level "labels" ("Unknown name labels"). They ride inside
+// Request beside sessionId.
 type AntigravityRequest struct {
 	Project     string         `json:"project"`
 	Model       string         `json:"model"`

@@ -124,6 +124,11 @@ func (h *ChatHandler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Model-based spend budget (#2718): the resolved model's ceiling refuses
+	// here, after model resolution and before any dispatch.
+	if h.enforceModelBudget(w, r, r.Context(), modelInfo, modelName) {
+		return
+	}
 
 	ctx, convErr := h.newResponsesContext(r, modelName, modelInfo, &body)
 	if convErr != nil {
@@ -134,6 +139,19 @@ func (h *ChatHandler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 	// The parsed provider preferences ride ctx so the combo fallback loop
 	// can reapply the client's order after the operator's strategy ranked.
 	ctx = withProviderPreferences(ctx, prefs)
+	// Request-level routing tags (issue #2677): metadata.tags narrows the
+	// connection pool; they ride ctx like the provider steer.
+	ctx = withRoutingTags(ctx, resolveRequestRoutingTags(body))
+	// Tag-based spend budgets (#2716): a tag whose ceiling is spent refuses
+	// here, before any dispatch.
+	if h.enforceTagBudget(w, r, ctx) {
+		return
+	}
+	// Per-session budget and iteration caps (#2721): the same ceilings on the
+	// /v1/responses lane, whose runaway loops are Codex CLI agent sessions.
+	if h.enforceSessionCaps(w, r, ctx) {
+		return
+	}
 	// X-9Router-Token-Saver: off|0|false|bypass opts the whole request out of
 	// every token saver; the flag travels on ctx to applyTokenSavers.
 	if isTokenSaverBypassValue(r.Header.Get("X-9Router-Token-Saver")) {
@@ -142,6 +160,19 @@ func (h *ChatHandler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 	// The operator's providerThinking overrides are read once here, not once
 	// per connection attempt.
 	ctx = h.withProviderThinkingModes(ctx)
+	// Same end-to-end bound as the Chat Completions and Messages paths: a
+	// request parked in a combo fallback or a slow upstream still expires.
+	ctx, cancelDeadline := WithTotalRequestDeadline(ctx, h.totalRequestTimeout(ctx))
+	defer cancelDeadline()
+	// Exclusive-lease headers: the owner identity and the generation fence
+	// ride the request, and the lease it claims is released when the request
+	// ends (spec: src/lib/exclusiveLeaseIsolation.ts).
+	ctx, leaseErr := withExclusiveLeaseRequest(ctx, r, requestKey(r))
+	if leaseErr != nil {
+		writeLeaseRefusal(w, leaseErr)
+		return
+	}
+	defer releaseExclusiveLeaseFromContext(ctx)
 
 	var workingBody map[string]any
 	if err := json.Unmarshal(body, &workingBody); err != nil {
@@ -178,6 +209,16 @@ func (h *ChatHandler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 		if trimmed != nil {
 			workingBody = trimmed
 		}
+	}
+
+	// In-flight budget reservation (#2720): same hold the Chat Completions
+	// lane takes, against the working body the trim already shaped.
+	releaseBudgetHold, stop := h.reserveBudget(ctx, w, workingBody, modelInfo, modelName)
+	if stop {
+		return
+	}
+	if releaseBudgetHold != nil {
+		defer releaseBudgetHold()
 	}
 
 	requiredCaps := DetectRequiredCapabilities(body)
@@ -239,6 +280,9 @@ func (h *ChatHandler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 // translation when the source format already equals the target format.
 func (h *ChatHandler) newResponsesContext(r *http.Request, requestedModel string, modelInfo *ModelInfo, body *[]byte) (context.Context, error) {
 	ctx := handlerutil.WithSessionID(r.Context(), handlerutil.ExtractSessionID(r))
+	// #2712: the run tag rides the same context the session id does, so the
+	// usage bundle below persists it with the request's row.
+	ctx = handlerutil.WithRunTag(ctx, r.Header.Get(handlerutil.RunTagHeader))
 	ctx = executor.WithCodexLiteHeader(ctx, r.Header.Get(executor.CodexResponsesLiteHeader))
 	ctx = handlerutil.WithClientAnthropicVersion(ctx, r.Header.Get("anthropic-version"))
 	// Provider-scope limit state, installed where the request's context is built
@@ -247,6 +291,8 @@ func (h *ChatHandler) newResponsesContext(r *http.Request, requestedModel string
 	ctx = withProviderLimitState(ctx)
 	ctx = translator.WithClientFormat(ctx, translator.ClientFormatResponses)
 	ctx = translator.WithRequestedModel(ctx, stripModelContextMarker(requestedModel))
+	// Same per-request log-omission headers as the chat and messages lanes.
+	ctx = withLogOmission(ctx, r)
 	// The dispatching key decides which guardrail policy governs the response.
 	ctx = withGuardrailKey(ctx, requestKeyID(r))
 	// A Responses client can ask for structured output too; the flag has to be

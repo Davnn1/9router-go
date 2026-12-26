@@ -2,8 +2,6 @@ package chat
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,22 +16,22 @@ import (
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy/kiroidentity"
 )
 
 // ---- Kiro (AWS CodeWhisperer ListAvailableModels) ----
 
 // kiroFingerprintHeaders mirrors upstream buildKiroFingerprintHeaders: the
-// upstream rejects requests whose User-Agent does not look like Kiro IDE.
+// upstream rejects requests whose User-Agent does not look like Kiro IDE, and
+// its client-version gate answers "This version of Kiro is no longer
+// supported" to a stale identity, so the pair comes from the shared
+// kiroidentity builder the refresh path already uses (upstream
+// decolua/9router@ada236da).
 func kiroFingerprintHeaders(seed, accessToken string) map[string]string {
-	sum := sha256.Sum256([]byte(seed))
-	machineID := hex.EncodeToString(sum[:])
-	userAgent := fmt.Sprintf(
-		"aws-sdk-js/%s ua/2.1 os/%s#%s lang/js md/nodejs#%s api/codewhispererruntime#%s m/N,E KiroIDE-%s-%s",
-		kiroRuntimeSDKVer, kiroAgentOS, kiroAgentOSVersion, kiroNodeVersion, kiroRuntimeSDKVer, kiroIDEVersion, machineID,
-	)
+	userAgent, amzUserAgent := kiroidentity.Headers(seed, "runtime")
 	return map[string]string{
 		"User-Agent":                  userAgent,
-		"x-amz-user-agent":            fmt.Sprintf("aws-sdk-js/%s KiroIDE-%s-%s", kiroRuntimeSDKVer, kiroIDEVersion, machineID),
+		"x-amz-user-agent":            amzUserAgent,
 		"x-amzn-kiro-agent-mode":      "vibe",
 		"x-amzn-codewhisperer-optout": "true",
 		"amz-sdk-request":             "attempt=1; max=1",
@@ -116,6 +114,7 @@ func (h *ChatHandler) fetchKiroLiveCatalog(ctx context.Context, conn *models.Pro
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		noteAuthFailure(conn.ID, resp.StatusCode)
 		log.Warn("models", "kiro catalog rejected", "conn", conn.ID, "status", resp.StatusCode)
 		return nil
 	}
@@ -223,6 +222,7 @@ func (h *ChatHandler) fetchGrokCLILiveCatalog(ctx context.Context, conn *models.
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		noteAuthFailure(conn.ID, resp.StatusCode)
 		log.Warn("models", "grok-cli catalog rejected", "conn", conn.ID, "status", resp.StatusCode)
 		return nil
 	}

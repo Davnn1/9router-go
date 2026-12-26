@@ -2,7 +2,6 @@ package media
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	json "encoding/json/v2"
 	"fmt"
@@ -31,7 +30,7 @@ func (h *MediaHandler) HandleAudioSpeech(w http.ResponseWriter, r *http.Request)
 	// Xiaomi MiMo TTS uses a chat-completions contract, not the OpenAI
 	// /audio/speech shape (port of open-sse/handlers/ttsProviders/xiaomi-mimo.js).
 	// It leaves forwardTTSRequest behind, so it needs the guard here.
-	if h.isMiMoSpeech(body) {
+	if h.isMiMoSpeech(r, body) {
 		if _, refused := guardMediaInput(w, r.Header.Get("Content-Type"), body); refused {
 			return
 		}
@@ -42,14 +41,14 @@ func (h *MediaHandler) HandleAudioSpeech(w http.ResponseWriter, r *http.Request)
 }
 
 // isMiMoSpeech reports whether body.model resolves to the xiaomi-mimo provider.
-func (h *MediaHandler) isMiMoSpeech(body []byte) bool {
+func (h *MediaHandler) isMiMoSpeech(r *http.Request, body []byte) bool {
 	var reqBody struct {
 		Model string `json:"model"`
 	}
 	if err := json.Unmarshal(body, &reqBody); err != nil || reqBody.Model == "" {
 		return false
 	}
-	info, err := h.ChatH.ResolveModel(context.TODO(), reqBody.Model)
+	info, err := h.ChatH.ResolveModel(r.Context(), reqBody.Model)
 	return err == nil && info != nil && info.Provider == "xiaomi-mimo"
 }
 
@@ -94,6 +93,12 @@ func (h *MediaHandler) forwardMiMoSpeech(w http.ResponseWriter, r *http.Request,
 	}
 	if strings.TrimSpace(req.Input) == "" {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Missing required field: input")
+		return
+	}
+	// The mimo branch leaves forwardTTSRequest behind, so it gates here —
+	// same reason tts_forward gates its local synthesiser branches instead of
+	// the shared funnel.
+	if !h.ChatH.EnforceModelAccess(w, r, req.Model) {
 		return
 	}
 
@@ -279,12 +284,12 @@ func (h *MediaHandler) tryMiMoSpeechConn(
 	}
 
 	// response_format=json returns {audio, format}; default returns raw audio bytes.
+	// Both branches share the success bookkeeping: lastUsed plus the account
+	// state a served request proves clear (upstream decolua/9router#688441c9).
 	if responseFmt == "json" {
 		if conn != nil && h.Repo != nil {
 			_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
-			if !handlerutil.IsProbeContext(r.Context()) {
-				_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
-			}
+			h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 		}
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]string{"audio": audio, "format": format})
 		return nil
@@ -295,9 +300,7 @@ func (h *MediaHandler) tryMiMoSpeechConn(
 	}
 	if conn != nil && h.Repo != nil {
 		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
-		if !handlerutil.IsProbeContext(r.Context()) {
-			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
-		}
+		h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 	}
 	w.Header().Set("Content-Type", "audio/"+format)
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))

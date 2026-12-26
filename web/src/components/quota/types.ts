@@ -49,6 +49,9 @@ export interface NormalizedQuota {
   currency?: string
   unit?: string
   message?: string
+  burnFractionPerHour?: number
+  burnResetAt?: string | null
+  burnObservedAt?: string
   [key: string]: unknown
 }
 

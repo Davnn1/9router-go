@@ -32,9 +32,12 @@ type OAuthConnectionData struct {
 // OAuthTokenResponse is the JSON response from a token refresh endpoint.
 type OAuthTokenResponse struct {
 	AccessToken string `json:"access_token"`
-	ExpiresIn   int    `json:"expires_in"`
-	Scope       string `json:"scope,omitempty"`
-	TokenType   string `json:"token_type,omitempty"`
+	// Rotating providers (kimi-coding, qoder, codebuddy, cline) hand back a
+	// new refresh grant on every refresh; dropping it strands the stored one.
+	RefreshToken string `json:"refresh_token,omitempty"`
+	ExpiresIn    int    `json:"expires_in"`
+	Scope        string `json:"scope,omitempty"`
+	TokenType    string `json:"token_type,omitempty"`
 }
 
 // KnownOAuthConfigs maps provider IDs to their OAuth client configuration for token refresh.
@@ -121,6 +124,23 @@ var KnownOAuthConfigs = map[string]OAuthClientConfig{
 		ClientSecret: envOr("CLINE_OAUTH_CLIENT_SECRET", ""),
 		TokenURL:     "https://api.cline.bot/api/v1/auth/refresh",
 	},
+	// Google AI Ultra plan (per-user quota) — the client Google's own
+	// plan-enabled clients register. The grant is DPoP-bound, so its
+	// refresher lives in internal/proxy/oauth/google_ai_plan.go and is
+	// registered there before RegisterAll walks this map.
+	//
+	// Both credentials default empty and come from the environment, the way
+	// kimi-coding, qoder, codebuddy-* and cline do: GitHub push protection
+	// rejects the public client id and the client secret as new literals
+	// (upstream ships both in its JS registry file), so an operator sets
+	// GOOGLE_AI_PLAN_OAUTH_CLIENT_ID / _SECRET from that file. The sign-in
+	// handler names both when they are missing rather than building a
+	// consent URL Google would refuse.
+	"google-ai-plan": {
+		ClientID:     envOr("GOOGLE_AI_PLAN_OAUTH_CLIENT_ID", ""),
+		ClientSecret: envOr("GOOGLE_AI_PLAN_OAUTH_CLIENT_SECRET", ""),
+		TokenURL:     "https://oauth2.googleapis.com/token",
+	},
 	"clinepass": {
 		ClientID:     envOr("CLINE_OAUTH_CLIENT_ID", ""),
 		ClientSecret: envOr("CLINE_OAUTH_CLIENT_SECRET", ""),
@@ -186,9 +206,14 @@ func RefreshTokenWithContext(ctx context.Context, cfg OAuthClientConfig, refresh
 	}
 	values := url.Values{
 		"client_id":     {cfg.ClientID},
-		"client_secret": {cfg.ClientSecret},
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refreshToken},
+	}
+	// Omit an empty client_secret the way internal/proxy/oauth standard.go
+	// does: public-client providers (kimi-coding, qoder, cline) are sent the
+	// parameter only when a secret is actually configured.
+	if cfg.ClientSecret != "" {
+		values.Set("client_secret", cfg.ClientSecret)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.TokenURL, strings.NewReader(values.Encode()))
 	if err != nil {
@@ -266,8 +291,14 @@ func ParseRefreshResponse(body []byte) (*OAuthTokenResponse, error) {
 
 // BuildConnectionUpdate builds a partial ConnectionData map for DB update.
 func (r *OAuthTokenResponse) BuildConnectionUpdate() map[string]any {
-	return map[string]any{
+	update := map[string]any{
 		"accessToken": r.AccessToken,
 		"expiresAt":   time.Now().Add(time.Duration(r.ExpiresIn) * time.Second).Format(time.RFC3339),
 	}
+	// Only when rotated: omitting the key keeps the refresh token already
+	// stored on the connection instead of overwriting it with nothing.
+	if r.RefreshToken != "" {
+		update["refreshToken"] = r.RefreshToken
+	}
+	return update
 }

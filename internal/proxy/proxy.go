@@ -119,7 +119,14 @@ func InsecureClientFor(proxyURL string) *http.Client {
 		return client
 	}
 	transport := NewSafeTransportForProxy(proxyURL)
-	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	// Mutate rather than replace: replacing the whole config would drop the
+	// classical curve fallbacks the shared outbound transport now carries
+	// (decolua/9router@bcab1426 parity), and the retry dials the same DPI'd
+	// path that failed the first time.
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	transport.TLSClientConfig.InsecureSkipVerify = true
 	client = &http.Client{Transport: transport, Timeout: directProxyClient.Timeout}
 	insecureClients[proxyURL] = client
 	return client
@@ -127,7 +134,13 @@ func InsecureClientFor(proxyURL string) *http.Client {
 
 func isProxyFailure(err error, resp *http.Response) bool {
 	if resp != nil && resp.StatusCode == http.StatusForbidden {
-		if resp.Header.Get("X-Proxy-Error") != "" || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/plain") {
+		// X-Proxy-Error is the only marker our own proxy stack sets, so it is
+		// the one signal a 403 response carries about where it came from. A
+		// full response with a status code means the request reached the far
+		// end: an endpoint's own text/plain 403 must surface as an
+		// UpstreamError, not re-dial a non-idempotent paid POST direct — the
+		// hazard the SendOnce doc names for exactly this shape.
+		if resp.Header.Get("X-Proxy-Error") != "" {
 			return true
 		}
 	}
@@ -302,6 +315,8 @@ func unwrapHTTPTransport(rt http.RoundTripper) *http.Transport {
 			rt = t.base
 		case *FallbackTransport:
 			rt = t.Base
+		case connectBudgetTransport:
+			rt = t.base
 		default:
 			return nil
 		}
