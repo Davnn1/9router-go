@@ -130,7 +130,12 @@ func (h *DashboardHandler) refreshedOrFetchedLiveIDs(r *http.Request, conn *mode
 	if conn == nil {
 		return nil, nil, nil, false
 	}
-	if h.ChatH != nil {
+	// OpenCode Go's fork catalog branch carries per-model capabilities, lane
+	// formats and KV persistence that the generic models-feed LiveModel rows do
+	// not. The upstream fast path would skip that branch in production (where
+	// ChatH is wired), importing embedding rows as llm and losing feed caps.
+	hasForkFeedBranch := conn.Provider == "opencode-go" || conn.Provider == "ocg"
+	if h.ChatH != nil && !hasForkFeedBranch {
 		if refreshed := h.ChatH.RefreshedCatalogModels(conn); len(refreshed) > 0 {
 			live := make(map[string]bool, len(refreshed))
 			entries := make([]customModelBatchEntry, 0, len(refreshed))

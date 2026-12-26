@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/providers"
 )
 
@@ -226,5 +227,56 @@ func TestOpenCodeGoFeedDeclarationsDriveCapsAndRoutes(t *testing.T) {
 	if !ok || deepseek.TargetFormat != providers.FormatOpenAI ||
 		!deepseek.SupportsFormat(providers.FormatOpenAIResponses) {
 		t.Errorf("deepseek-v4.1-flash formats after sync = %+v/%v, want curated multi-lane intact", deepseek, ok)
+	}
+}
+
+func TestOpenCodeGoSyncSkipsGenericLiveCatalogFastPath(t *testing.T) {
+	resetOpenCodeGoFeedState(t)
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	connID := "conn-ocg-fastpath"
+	if err := repo.CreateProviderConnectionFull(context.Background(), connID, "opencode-go", "apikey", "Go", nil,
+		`{"apiKey":"sk-ocg-test"}`); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	// A generic models-feed refresh would cache rows without the fork's
+	// capabilities/persistence and with non-chat rows still typed llm.
+	if err := repo.SetKV("liveCatalogs", connID,
+		`{"syncedAt":"2026-12-26T00:00:00Z","provider":"opencode-go","models":[{"id":"generic-only","contextLength":1}]}`); err != nil {
+		t.Fatalf("seed liveCatalogs: %v", err)
+	}
+	withProbeStub(t, func(_ int, p capturedProbe) (int, []byte, error) {
+		if p.url != openCodeGoModelsURL {
+			t.Errorf("probe url = %q, want %q", p.url, openCodeGoModelsURL)
+		}
+		return http.StatusOK, []byte(openCodeGoCatalogFixture), nil
+	})
+	h := &DashboardHandler{Repo: repo, ChatH: chat.NewChatHandler(repo)}
+	conn, err := repo.GetProviderConnectionByID(connID)
+	if err != nil || conn == nil {
+		t.Fatalf("load connection: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/models/sync?provider=opencode-go", nil)
+	live, entries, err, listable := h.refreshedOrFetchedLiveIDs(req, conn)
+	if err != nil || !listable {
+		t.Fatalf("refreshedOrFetchedLiveIDs err=%v listable=%v", err, listable)
+	}
+	if len(live) == 0 {
+		t.Fatal("expected live models from the fork OpenCode Go branch")
+	}
+	found := false
+	for _, e := range entries {
+		if e.ID == "glm-5.3-fast" {
+			found = true
+			if e.ContextWindow != 1000000 || !e.Reasoning {
+				t.Errorf("glm-5.3-fast entry lost feed metadata: %+v", e)
+			}
+		}
+		if e.ID == "text-embedding-3-small" || e.ID == "generic-only" {
+			t.Errorf("non-chat/fast-path row leaked: %+v", e)
+		}
+	}
+	if !found {
+		t.Errorf("entries missing glm-5.3-fast: %+v", entries)
 	}
 }

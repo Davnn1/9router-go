@@ -1567,6 +1567,7 @@
                     ? (quotaSortMode as 'remaining-asc' | 'remaining-desc')
                     : 'default'}
                   showSortLabel={conn.provider === 'codex' && quotaSortMode !== 'default'}
+                  percentMode={percentMode}
                   onHideQuota={(quotaRow) => handleHideQuota(conn.provider, quotaRow)}
                 />
                 {#if offDescription.staleReset}
