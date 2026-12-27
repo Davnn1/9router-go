@@ -3,7 +3,9 @@ package dashboard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,18 +186,25 @@ func failedReactiveState(last schedule.ReactiveState, now time.Time, cause error
 	return last
 }
 
-// reactiveCredentials resolves the connection's current access token and the
-// http client its proxy pool mandates. The token goes through the chat
+// reactiveCredentials resolves the connection's current credential and the
+// http client its proxy pool mandates. OAuth tokens go through the chat
 // handler's single-flight refresh so a reactive tick can never spend a refresh
-// token real traffic just rotated.
+// token real traffic just rotated. The fork's API-key providers (OpenCode Go,
+// OpenKodo) use their stored key; other API-key connections stay excluded.
 func (d *DashboardReactiveDeps) reactiveCredentials(ctx context.Context, provider, connID string) (string, *http.Client, error) {
 	conn, err := d.chatH.Repo.GetProviderConnectionByID(connID)
 	if err != nil {
 		return "", nil, err
 	}
 	// Eligibility is the connection row, not the settings map: an inactive,
-	// removed or non-oauth connection must never be pinged.
-	if conn == nil || conn.Provider != provider || conn.AuthType != "oauth" || conn.IsActive != 1 {
+	// removed or unsupported-auth connection must never be pinged.
+	if conn == nil || schedule.ResolveAutoPingProvider(conn.Provider) != schedule.ResolveAutoPingProvider(provider) || conn.IsActive != 1 {
+		return "", nil, nil
+	}
+	canonical := schedule.ResolveAutoPingProvider(provider)
+	apiKeyProvider := canonical == "opencode-go" || canonical == "openkodo"
+	apiKeyAuth := conn.AuthType == "apikey" || conn.AuthType == "api_key"
+	if conn.AuthType != "oauth" && !(apiKeyProvider && apiKeyAuth) {
 		return "", nil, nil
 	}
 	var data chat.ConnectionData
@@ -206,18 +215,184 @@ func (d *DashboardReactiveDeps) reactiveCredentials(ctx context.Context, provide
 	}
 	data.AuthType = conn.AuthType
 	token := strings.TrimSpace(data.AccessToken)
-	if token == "" {
-		return "", nil, nil
-	}
-	token, _, err = d.chatH.RefreshOAuthTokenIfExpired(connID, token)
-	if err != nil || token == "" {
-		return "", nil, err
+	if apiKeyProvider && apiKeyAuth {
+		token = strings.TrimSpace(data.APIKey)
+		if token == "" {
+			return "", nil, nil
+		}
+	} else {
+		if token == "" {
+			return "", nil, nil
+		}
+		token, _, err = d.chatH.RefreshOAuthTokenIfExpired(connID, token)
+		if err != nil || token == "" {
+			return "", nil, err
+		}
 	}
 	client, err := d.chatH.GetClientForConnection(&data)
 	if err != nil {
 		return "", nil, err
 	}
 	return token, client, nil
+}
+
+// reactiveConnectionData returns the connection's stored JSON with the freshly
+// resolved credential injected, for the dashboard usage fetchers that expect
+// the connection blob shape.
+func (d *DashboardReactiveDeps) reactiveConnectionData(connID, provider, token string) (map[string]any, error) {
+	conn, err := d.chatH.Repo.GetProviderConnectionByID(connID)
+	if err != nil || conn == nil {
+		return nil, err
+	}
+	data := map[string]any{}
+	if conn.Data != "" {
+		if err := json.Unmarshal([]byte(conn.Data), &data); err != nil {
+			return nil, err
+		}
+	}
+	switch schedule.ResolveAutoPingProvider(provider) {
+	case "opencode-go", "openkodo":
+		data["apiKey"] = token
+		delete(data, "accessToken")
+	default:
+		data["accessToken"] = token
+		// An OAuth lane must use the refreshed token; a stale apiKey left in
+		// the blob would shadow it in fetchers like Kimi's.
+		delete(data, "apiKey")
+	}
+	return data, nil
+}
+
+type reactiveQuotaWindow struct {
+	key       string
+	remaining float64
+	resetAt   string
+}
+
+func parseReactiveQuotaWindow(key string, raw any) (reactiveQuotaWindow, bool) {
+	row, ok := raw.(map[string]any)
+	if !ok {
+		return reactiveQuotaWindow{}, false
+	}
+	remaining, ok := usageFiniteNum(row["remainingPercentage"])
+	if !ok {
+		remaining, ok = usageFiniteNum(row["remaining"])
+	}
+	if !ok {
+		if used, okU := usageFiniteNum(row["used"]); okU {
+			if total, okT := usageFiniteNum(row["total"]); okT && total > 0 {
+				remaining = 100 * (1 - used/total)
+				ok = true
+			}
+		}
+	}
+	if !ok {
+		return reactiveQuotaWindow{}, false
+	}
+	resetAt := usageResetTime(row["resetAt"])
+	if resetAt == "" {
+		resetAt = usageResetTime(row["reset_at"])
+	}
+	return reactiveQuotaWindow{key: key, remaining: remaining, resetAt: resetAt}, true
+}
+
+// reactiveObservationFromUsage converts one provider's normalized quota rows
+// into the session observation the reactive decision reads. Window selection
+// is explicit per provider (never map-order dependent), and blocking windows
+// are scoped to the family the ping model actually uses.
+func reactiveObservationFromUsage(provider string, res usageResult) (reactiveObservation, error) {
+	if len(res.quotas) == 0 {
+		if msg := strings.TrimSpace(res.message); msg != "" {
+			return reactiveObservation{}, errors.New(msg)
+		}
+		return reactiveObservation{}, errors.New("usage response carried no quota windows")
+	}
+	windows := map[string]reactiveQuotaWindow{}
+	for key, raw := range res.quotas {
+		if win, ok := parseReactiveQuotaWindow(key, raw); ok {
+			windows[key] = win
+		}
+	}
+	canonical := schedule.ResolveAutoPingProvider(provider)
+	var sessionKeys, blockingKeys []string
+	var sessionFallback, blockingFallback func(string) bool
+
+	switch canonical {
+	case "opencode-go":
+		sessionKeys = []string{"Rolling"}
+		blockingKeys = []string{"Weekly", "Monthly"}
+	case "kimi":
+		sessionKeys = []string{"code_5h", "Rolling · 5h", "five_hour"}
+		blockingKeys = []string{"code_7d", "monthly"}
+		sessionFallback = func(k string) bool {
+			l := strings.ToLower(k)
+			return strings.Contains(l, "5h") || strings.Contains(l, "rolling")
+		}
+		blockingFallback = func(k string) bool {
+			l := strings.ToLower(k)
+			return strings.Contains(l, "7d") || strings.Contains(l, "weekly") ||
+				strings.Contains(l, "week") || strings.Contains(l, "monthly")
+		}
+	case "antigravity":
+		// The ping model is gemini-3.8-flash, which uses the generic Gemini
+		// bucket; Argon/Neon/Carbon and Claude families have their own windows.
+		sessionKeys = []string{"gemini_session"}
+		blockingKeys = []string{"gemini_weekly"}
+		sessionFallback = func(k string) bool {
+			l := strings.ToLower(k)
+			return strings.HasPrefix(l, "gemini-") &&
+				!strings.Contains(l, "argon") && !strings.Contains(l, "neon") && !strings.Contains(l, "carbon")
+		}
+	case "openkodo":
+		sessionKeys = []string{"5h"}
+		blockingKeys = []string{"7d", "Plan"}
+	}
+
+	pick := func(keys []string, match func(string) bool) (reactiveQuotaWindow, bool) {
+		for _, key := range keys {
+			if win, ok := windows[key]; ok {
+				return win, true
+			}
+		}
+		if match != nil {
+			names := make([]string, 0, len(windows))
+			for key := range windows {
+				if match(key) {
+					names = append(names, key)
+				}
+			}
+			sort.Strings(names)
+			for _, key := range names {
+				return windows[key], true
+			}
+		}
+		return reactiveQuotaWindow{}, false
+	}
+
+	session, ok := pick(sessionKeys, sessionFallback)
+	if !ok {
+		return reactiveObservation{}, fmt.Errorf("usage response carried no %s session window", canonical)
+	}
+	blocking := false
+	if _, ok := pick(blockingKeys, nil); ok {
+		for _, key := range blockingKeys {
+			if win, ok := windows[key]; ok && win.remaining <= 0 {
+				blocking = true
+			}
+		}
+	}
+	if blockingFallback != nil {
+		for key, win := range windows {
+			if blockingFallback(key) && key != session.key && win.remaining <= 0 {
+				blocking = true
+			}
+		}
+	}
+	return reactiveObservation{
+		remaining:    session.remaining,
+		resetAt:      session.resetAt,
+		blockingDead: blocking,
+	}, nil
 }
 
 // observe reads one quota window over the connection's own client. For Claude a
@@ -282,6 +457,38 @@ func (d *DashboardReactiveDeps) observe(ctx context.Context, provider, connID, t
 			// config gives the blocking-window rule to Codex alone, so a spent
 			// Claude weekly window must not suppress a session ping.
 		}, nil
+	case "opencode-go", "kimi", "antigravity", "openkodo", "okdo", "ocg", "ag", "kimi-coding":
+		if !schedule.ReactiveRefreshAhead(cached.resetAt, now) {
+			return cached, nil
+		}
+		data, err := d.reactiveConnectionData(connID, provider, token)
+		if err != nil {
+			return cached, err
+		}
+		fetchCtx := withUsageClient(ctx, client)
+		fetchCtx, capture := withUsageResponseCapture(fetchCtx)
+		var res usageResult
+		if schedule.ResolveAutoPingProvider(provider) == "antigravity" {
+			psd, _ := data["providerSpecificData"].(map[string]any)
+			res = fetchAntigravityDashboardUsage(fetchCtx, token, psdStr(psd, "projectId"))
+		} else {
+			var ok bool
+			res, ok = fetchProviderUsage(fetchCtx, provider, data)
+			if !ok {
+				return cached, nil
+			}
+		}
+		if capture != nil && capture.status != 0 && len(res.quotas) == 0 {
+			switch capture.status {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				return cached, errReactiveAuthExpired
+			case http.StatusTooManyRequests:
+				return cached, &reactiveRateLimited{retryAfter: parseRetryAfter(capture.retryAfter, now)}
+			default:
+				return cached, fmt.Errorf("usage endpoint returned HTTP %d", capture.status)
+			}
+		}
+		return reactiveObservationFromUsage(provider, res)
 	default:
 		return cached, nil
 	}

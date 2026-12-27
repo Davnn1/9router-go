@@ -117,7 +117,7 @@ func fetchProviderUsage(ctx context.Context, provider string, data map[string]an
 		// OAuth (Console) connections carry the bearer on accessToken; API
 		// keys still win (upstream decolua/9router 3fd1242 usage.js).
 		return fetchOpenCodeZenUsage(ctx, firstNonEmptyStr(apiKey, accessToken), connectionBaseURL(data)), true
-	case "opencode-go":
+	case "opencode-go", "ocg":
 		return fetchOpenCodeGoUsage(ctx, apiKey), true
 	case "xiaomi-tokenplan", "xmtp":
 		return fetchXiaomiTokenPlanUsage(ctx, apiKey, psd), true
@@ -230,8 +230,77 @@ var usageHTTPClient = &http.Client{Transport: proxy.NewFallbackTransport(http.De
 // that already set one (grok-cli, antigravity) keep theirs.
 const usageUserAgent = "9router-go"
 
+type usageClientContextKey struct{}
+
+// withUsageClient scopes dashboard usage fetches to a connection's own HTTP
+// client (proxy-pool aware) for the reactive auto-ping ticks.
+func withUsageClient(ctx context.Context, client *http.Client) context.Context {
+	if client == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, usageClientContextKey{}, client)
+}
+
+func usageClientFromContext(ctx context.Context) *http.Client {
+	if ctx == nil {
+		return nil
+	}
+	if c, ok := ctx.Value(usageClientContextKey{}).(*http.Client); ok && c != nil {
+		return c
+	}
+	return nil
+}
+
+type usageResponseCapture struct {
+	status     int
+	retryAfter string
+	priority   int
+}
+
+type usageCaptureContextKey struct{}
+
+// withUsageResponseCapture records the first/highest-priority non-2xx response
+// seen through usageDoWithClient. Reactive auto-ping uses it because the
+// dashboard fetchers flatten status codes into usageResult messages.
+func withUsageResponseCapture(ctx context.Context) (context.Context, *usageResponseCapture) {
+	cap := &usageResponseCapture{}
+	return context.WithValue(ctx, usageCaptureContextKey{}, cap), cap
+}
+
+func usageCaptureFromContext(ctx context.Context) *usageResponseCapture {
+	if ctx == nil {
+		return nil
+	}
+	if c, ok := ctx.Value(usageCaptureContextKey{}).(*usageResponseCapture); ok {
+		return c
+	}
+	return nil
+}
+
+func (c *usageResponseCapture) record(resp *http.Response) {
+	if c == nil || resp == nil || resp.StatusCode < 400 {
+		return
+	}
+	prio := 1
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		prio = 3
+	case http.StatusUnauthorized, http.StatusForbidden:
+		prio = 2
+	}
+	if c.status == 0 || prio >= c.priority {
+		c.status = resp.StatusCode
+		c.priority = prio
+		c.retryAfter = resp.Header.Get("Retry-After")
+	}
+}
+
 func usageDo(ctx context.Context, method, rawURL string, headers map[string]string, body []byte) (int, http.Header, []byte, error) {
-	return usageDoWithClient(ctx, usageHTTPClient, method, rawURL, headers, body)
+	client := usageHTTPClient
+	if scoped := usageClientFromContext(ctx); scoped != nil {
+		client = scoped
+	}
+	return usageDoWithClient(ctx, client, method, rawURL, headers, body)
 }
 
 // usageDoWithClient is usageDo over a caller-scoped client, so a connection
@@ -258,6 +327,7 @@ func usageDoWithClient(ctx context.Context, client *http.Client, method, rawURL 
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	usageCaptureFromContext(ctx).record(resp)
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode, resp.Header, out, err

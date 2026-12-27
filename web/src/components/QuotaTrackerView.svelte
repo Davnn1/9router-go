@@ -64,6 +64,7 @@
     setQuotaCache,
     shouldResetPage,
     sortVisibleConnections,
+    canonicalAutoPingProvider,
     supportsAutoPing,
     type Pagination,
     type QuotaEntry,
@@ -184,12 +185,23 @@
   let providerOrder = $state<string[]>(readProviderOrder())
   let dragProvider = $state<string | null>(null)
   let dragTargetProvider = $state<{ id: string; before: boolean } | null>(null)
-  type AutoPingProvider = 'claude' | 'codex' | 'commandcode-goat'
+  type AutoPingProvider =
+    | 'claude'
+    | 'codex'
+    | 'commandcode-goat'
+    | 'opencode-go'
+    | 'kimi'
+    | 'antigravity'
+    | 'openkodo'
   type AutoPingScheduleEntry = AutoPingSchedule | { enabled: false } | unknown
   let autoPingMaps = $state<Record<AutoPingProvider, Record<string, boolean>>>({
     claude: {},
     codex: {},
     'commandcode-goat': {},
+    'opencode-go': {},
+    kimi: {},
+    antigravity: {},
+    openkodo: {},
   })
   // The schedule half of the same settings key. It is kept apart from
   // autoPingMaps because the two are independent: the switch says "ping this
@@ -199,6 +211,10 @@
     claude: {},
     codex: {},
     'commandcode-goat': {},
+    'opencode-go': {},
+    kimi: {},
+    antigravity: {},
+    openkodo: {},
   })
 
   // The connection whose auto-ping settings are being edited. Null closes the
@@ -285,6 +301,26 @@
     claude: 'claudeAutoPing',
     codex: 'codexAutoPing',
     'commandcode-goat': 'commandcode-goatAutoPing',
+    'opencode-go': 'opencode-goAutoPing',
+    kimi: 'kimiAutoPing',
+    antigravity: 'antigravityAutoPing',
+    openkodo: 'openkodoAutoPing',
+  }
+
+  function autoPingProviderOf(provider: string): AutoPingProvider | undefined {
+    const canonical = canonicalAutoPingProvider(provider)
+    switch (canonical) {
+      case 'claude':
+      case 'codex':
+      case 'commandcode-goat':
+      case 'opencode-go':
+      case 'kimi':
+      case 'antigravity':
+      case 'openkodo':
+        return canonical
+      default:
+        return undefined
+    }
   }
 
   const AUTO_PING_TOOLTIPS: Record<string, string> = {
@@ -292,6 +328,13 @@
     codex: 'Auto-starts the next 5h Codex window after reset by sending a tiny request. Consumes a small amount of quota.',
     'commandcode-goat':
       'Auto-starts the next 5h Command Code window after reset by sending a tiny request. Consumes a small amount of quota.',
+    'opencode-go':
+      'Auto-starts the next 5h OpenCode Go rolling window after reset by sending a tiny request. Consumes a small amount of quota.',
+    kimi: 'Auto-starts the next 5h Kimi window after reset by sending a tiny request. Consumes a small amount of quota.',
+    antigravity:
+      'Auto-starts the next 5h Gemini/Antigravity window after reset by sending a tiny request. Consumes a small amount of quota.',
+    openkodo:
+      'Auto-starts the next 5h OpenKodo window after reset by sending a tiny request. Consumes a small amount of quota.',
   }
 
 
@@ -327,13 +370,13 @@
   }
 
 
-  async function toggleAutoPing(connId: string, provider: string, enabled: boolean) {
+  async function toggleAutoPing(connId: string, provider: AutoPingProvider, enabled: boolean) {
     const key = AUTO_PING_SETTINGS_KEYS[provider]
     if (!key) return
 
-    const currentConnections = autoPingMaps[provider as AutoPingProvider] || {}
+    const currentConnections = autoPingMaps[provider] || {}
     const nextConnections = { ...currentConnections, [connId]: enabled }
-    const nextSchedules = autoPingSchedules[provider as AutoPingProvider] || {}
+    const nextSchedules = autoPingSchedules[provider] || {}
 
     autoPingMaps = {
       ...autoPingMaps,
@@ -368,7 +411,8 @@
     autoPingEditing = null
     if (!conn) return
 
-    const provider = conn.provider as AutoPingProvider
+    const provider = autoPingProviderOf(conn.provider)
+    if (!provider) return
     const key = AUTO_PING_SETTINGS_KEYS[provider]
     if (!key) return
 
@@ -1008,16 +1052,28 @@
         const claudeConfig = raw?.claudeAutoPing as AutoPingSettings | undefined
         const codexConfig = raw?.codexAutoPing as AutoPingSettings | undefined
         const commandCodeConfig = raw?.['commandcode-goatAutoPing'] as AutoPingSettings | undefined
+        const openCodeGoConfig = raw?.['opencode-goAutoPing'] as AutoPingSettings | undefined
+        const kimiConfig = raw?.kimiAutoPing as AutoPingSettings | undefined
+        const antigravityConfig = raw?.antigravityAutoPing as AutoPingSettings | undefined
+        const openKodoConfig = raw?.openkodoAutoPing as AutoPingSettings | undefined
 
         autoPingMaps = {
           claude: claudeConfig?.connections || {},
           codex: codexConfig?.connections || {},
           'commandcode-goat': commandCodeConfig?.connections || {},
+          'opencode-go': openCodeGoConfig?.connections || {},
+          kimi: kimiConfig?.connections || {},
+          antigravity: antigravityConfig?.connections || {},
+          openkodo: openKodoConfig?.connections || {},
         }
         autoPingSchedules = {
           claude: claudeConfig?.schedules || {},
           codex: codexConfig?.schedules || {},
           'commandcode-goat': commandCodeConfig?.schedules || {},
+          'opencode-go': openCodeGoConfig?.schedules || {},
+          kimi: kimiConfig?.schedules || {},
+          antigravity: antigravityConfig?.schedules || {},
+          openkodo: openKodoConfig?.schedules || {},
         }
       })
       .catch(() => {})
@@ -1461,8 +1517,8 @@
                   </button>
                 {/if}
 
-                {#if supportsAutoPing(conn)}
-                  {@const autoPingProvider = conn.provider as AutoPingProvider}
+                {#if supportsAutoPing(conn) && autoPingProviderOf(conn.provider)}
+                  {@const autoPingProvider = autoPingProviderOf(conn.provider)!}
                   {@const isAutoPingActive = autoPingMaps[autoPingProvider]?.[conn.id] === true}
                   {@const hasSchedule =
                     (
@@ -1472,8 +1528,8 @@
                     )?.enabled === true}
                   <button
                     type="button"
-                    onclick={() => toggleAutoPing(conn.id, conn.provider, !isAutoPingActive)}
-                    title={AUTO_PING_TOOLTIPS[conn.provider]}
+                    onclick={() => toggleAutoPing(conn.id, autoPingProvider, !isAutoPingActive)}
+                    title={AUTO_PING_TOOLTIPS[autoPingProvider]}
                     aria-label="Toggle auto-ping"
                     class="tap-target flex h-11 sm:h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-surface-3 cursor-pointer {isAutoPingActive ? 'text-primary' : 'text-text-muted'}"
                   >
@@ -1732,9 +1788,9 @@
   <AutoPingScheduleModal
     open
     connectionName={autoPingEditing.name ?? undefined}
-    reactive={autoPingMaps[autoPingEditing.provider as AutoPingProvider]?.[autoPingEditing.id] ===
+    reactive={autoPingMaps[autoPingProviderOf(autoPingEditing.provider) ?? 'claude']?.[autoPingEditing.id] ===
       true}
-    schedule={(autoPingSchedules[autoPingEditing.provider as AutoPingProvider]?.[
+    schedule={(autoPingSchedules[autoPingProviderOf(autoPingEditing.provider) ?? 'claude']?.[
       autoPingEditing.id
     ] as AutoPingSchedule | null) ?? null}
     timezone={localTimezone}

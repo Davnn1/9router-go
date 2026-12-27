@@ -111,3 +111,40 @@ func TestCommandCodeGoatIsPingable(t *testing.T) {
 		}
 	}
 }
+
+func TestForkAutoPingProvidersUseMinimalThinking(t *testing.T) {
+	cases := []struct {
+		provider string
+		model    string
+		want     string
+	}{
+		{"opencode-go", OpenCodeGoPingModel, "low"},
+		{"kimi", KimiPingModel, "low"},
+		{"antigravity", AntigravityPingModel, "low"},
+		{"openkodo", OpenKodoPingModel, "none"},
+		{"ocg", OpenCodeGoPingModel, "low"},
+		{"okdo", OpenKodoPingModel, "none"},
+	}
+	for _, tc := range cases {
+		if got := PingModel(tc.provider); got != tc.model {
+			t.Errorf("PingModel(%q) = %q, want %q", tc.provider, got, tc.model)
+		}
+		body, err := buildPingBody(tc.provider, tc.model)
+		if err != nil {
+			t.Fatalf("buildPingBody(%q): %v", tc.provider, err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("invalid body for %q: %v", tc.provider, err)
+		}
+		want := tc.want
+		if got, _ := raw["reasoning_effort"].(string); got != want {
+			t.Errorf("%s ping reasoning_effort = %q, want minimal %q", tc.provider, got, want)
+		}
+		if len(raw) > 0 {
+			if _, ok := raw["reasoning"]; ok {
+				t.Errorf("%s ping must use reasoning_effort, not the Codex reasoning envelope", tc.provider)
+			}
+		}
+	}
+}

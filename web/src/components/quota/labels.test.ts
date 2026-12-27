@@ -36,6 +36,17 @@ describe('supportsAutoPing', () => {
     expect(supportsAutoPing(conn({ provider: 'commandcode-goat' }))).toBe(true)
     expect(supportsAutoPing(conn({ provider: 'commandcode-goat', authType: 'api_key' }))).toBe(true)
   })
+  it('admits the fork request-anchored providers', () => {
+    expect(supportsAutoPing(conn({ provider: 'kimi', authType: 'oauth' }))).toBe(true)
+    expect(supportsAutoPing(conn({ provider: 'antigravity', authType: 'oauth' }))).toBe(true)
+    expect(supportsAutoPing(conn({ provider: 'opencode-go', authType: 'apikey' }))).toBe(true)
+    expect(supportsAutoPing(conn({ provider: 'openkodo', authType: 'apikey' }))).toBe(true)
+    expect(supportsAutoPing(conn({ provider: 'kimi', authType: 'api_key' }))).toBe(false)
+    expect(supportsAutoPing(conn({ provider: 'opencode-go', authType: '' }))).toBe(false)
+    expect(supportsAutoPing(conn({ provider: 'ocg', authType: 'apikey' }))).toBe(true)
+    expect(supportsAutoPing(conn({ provider: 'okdo', authType: 'api_key' }))).toBe(true)
+    expect(supportsAutoPing(conn({ provider: 'ag', authType: 'oauth' }))).toBe(true)
+  })
   it('rejects other providers', () => {
     expect(supportsAutoPing(conn({ provider: 'kiro', authType: 'oauth' }))).toBe(false)
   })

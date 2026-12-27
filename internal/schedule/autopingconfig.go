@@ -22,7 +22,7 @@ import (
 // commandcode-goat is the documented Command Code Provider API: it publishes a
 // rolling 5h window in the same shape claude and codex do, so a ping that
 // starts that window on time has the same value there.
-var Providers = []string{"claude", "codex", "commandcode-goat"}
+var Providers = []string{"claude", "codex", "commandcode-goat", "opencode-go", "kimi", "antigravity", "openkodo"}
 
 // SettingsKey is the settings row key one provider's configuration lives under
 // (the existing dashboard contract: claudeAutoPing / codexAutoPing).

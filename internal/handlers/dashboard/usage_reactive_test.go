@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -684,6 +685,233 @@ func TestReactiveAdapterCodexWeeklyExhaustionBlocks(t *testing.T) {
 				t.Fatalf("tick: %v", err)
 			} else if did != tc.wantPinged || pinged != tc.wantPinged {
 				t.Fatalf("did=%v pinged=%v want %v", did, pinged, tc.wantPinged)
+			}
+		})
+	}
+}
+
+func TestReactiveAdapterOpenCodeGoAPIKeyPingsAtRollingReset(t *testing.T) {
+	h, repo, cleanup := newReactiveAdapterEnv(t)
+	defer cleanup()
+	if err := repo.CreateProviderConnectionFull(context.Background(), "ocg-key", "opencode-go", "apikey", "Go", nil,
+		`{"apiKey":"sk-ocg-test"}`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	reactiveObsMu.Lock()
+	delete(reactiveObs, "opencode-go:ocg-key")
+	reactiveObsMu.Unlock()
+
+	due := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339)
+	far := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usage":{"rolling":{"percent":4,"resetsAt":"` + due + `"},"weekly":{"percent":13,"resetsAt":"` + far + `"}}}`))
+	}))
+	defer srv.Close()
+	old := openCodeGoUsageURL
+	openCodeGoUsageURL = srv.URL
+	defer func() { openCodeGoUsageURL = old }()
+
+	d := NewDashboardReactiveDeps(h)
+	pinged := false
+	ping := func(ctx context.Context, provider, id string) error {
+		if provider != "opencode-go" || id != "ocg-key" {
+			t.Errorf("ping target = %s/%s", provider, id)
+		}
+		pinged = true
+		return nil
+	}
+	cfg := schedule.Config{Connections: map[string]bool{"ocg-key": true}}
+	_, did, err := d.ReactiveTick(context.Background(), "opencode-go", "ocg-key", cfg, schedule.ReactiveState{}, ping)
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if !did || !pinged {
+		t.Fatalf("due rolling window did not ping: did=%v pinged=%v", did, pinged)
+	}
+	if gotAuth != "Bearer sk-ocg-test" {
+		t.Errorf("usage auth = %q, want API-key bearer", gotAuth)
+	}
+}
+
+func TestReactiveObservationFromUsageProviderPolicies(t *testing.T) {
+	row := func(remaining float64, reset string) map[string]any {
+		return map[string]any{"remainingPercentage": remaining, "resetAt": reset}
+	}
+	due := "2026-12-27T10:00:00Z"
+	// OpenCode Go: explicit Rolling, weekly/monthly block.
+	obs, err := reactiveObservationFromUsage("opencode-go", usageResult{quotas: map[string]any{
+		"Monthly": row(100, due), "Weekly": row(100, due), "Rolling": row(42, due),
+	}})
+	if err != nil || obs.resetAt != due || obs.remaining != 42 || obs.blockingDead {
+		t.Fatalf("opencode-go obs=%+v err=%v", obs, err)
+	}
+	obs, _ = reactiveObservationFromUsage("opencode-go", usageResult{quotas: map[string]any{
+		"Rolling": row(42, due), "Weekly": row(0, due),
+	}})
+	if !obs.blockingDead {
+		t.Fatal("opencode-go spent weekly must block")
+	}
+	// Antigravity: gemini_session must win deterministically; another family's
+	// dead weekly must not block it, gemini_weekly must.
+	obs, err = reactiveObservationFromUsage("antigravity", usageResult{quotas: map[string]any{
+		"gemini_session":      row(55, due),
+		"gemini_weekly":       row(60, due),
+		"gemini_argon_weekly": row(0, due),
+		"claude_gpt_weekly":   row(0, due),
+		"gemini_neon_session": row(10, due),
+	}})
+	if err != nil || obs.resetAt != due || obs.remaining != 55 || obs.blockingDead {
+		t.Fatalf("antigravity obs=%+v err=%v", obs, err)
+	}
+	obs, _ = reactiveObservationFromUsage("antigravity", usageResult{quotas: map[string]any{
+		"gemini_session": row(55, due), "gemini_weekly": row(0, due),
+	}})
+	if !obs.blockingDead {
+		t.Fatal("antigravity spent gemini_weekly must block")
+	}
+	// OpenKodo: only exact 5h drives the session (never a per-model request
+	// cap), and the Plan window blocks when spent.
+	obs, err = reactiveObservationFromUsage("openkodo", usageResult{quotas: map[string]any{
+		"5h": row(70, due), "Requests / 5h · model-x": row(0, due), "Plan": row(50, due),
+	}})
+	if err != nil || obs.remaining != 70 || obs.blockingDead {
+		t.Fatalf("openkodo obs=%+v err=%v", obs, err)
+	}
+	obs, _ = reactiveObservationFromUsage("openkodo", usageResult{quotas: map[string]any{
+		"5h": row(70, due), "Plan": row(0, due),
+	}})
+	if !obs.blockingDead {
+		t.Fatal("openkodo spent Plan must block")
+	}
+	// Kimi: code_5h session, code_7d block.
+	obs, err = reactiveObservationFromUsage("kimi", usageResult{quotas: map[string]any{
+		"code_5h": row(80, due), "code_7d": row(0, due),
+	}})
+	if err != nil || obs.remaining != 80 || !obs.blockingDead {
+		t.Fatalf("kimi obs=%+v err=%v", obs, err)
+	}
+}
+
+func TestReactiveAdapterOpenCodeGoRetryAfterAndScopedClient(t *testing.T) {
+	h, repo, cleanup := newReactiveAdapterEnv(t)
+	defer cleanup()
+	if err := repo.CreateProviderConnectionFull(context.Background(), "ocg-rl", "opencode-go", "apikey", "Go", nil,
+		`{"apiKey":"sk-ocg-rl"}`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	reactiveObsMu.Lock()
+	delete(reactiveObs, "opencode-go:ocg-rl")
+	reactiveObsMu.Unlock()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+	}))
+	defer srv.Close()
+	old := openCodeGoUsageURL
+	openCodeGoUsageURL = srv.URL
+	defer func() { openCodeGoUsageURL = old }()
+
+	d := NewDashboardReactiveDeps(h)
+	cfg := schedule.Config{Connections: map[string]bool{"ocg-rl": true}}
+	state, did, err := d.ReactiveTick(context.Background(), "opencode-go", "ocg-rl", cfg, schedule.ReactiveState{}, func(context.Context, string, string) error {
+		t.Fatal("ping must not fire on 429")
+		return nil
+	})
+	if did {
+		t.Fatal("pinged despite 429")
+	}
+	var rl *reactiveRateLimited
+	if !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want reactiveRateLimited", err)
+	}
+	if state.FailedAt == "" {
+		t.Fatal("429 did not set cooldown")
+	}
+	failed, _ := time.Parse(time.RFC3339Nano, state.FailedAt)
+	if time.Until(failed) < 30*time.Minute {
+		t.Errorf("Retry-After was not honored: FailedAt=%s", state.FailedAt)
+	}
+}
+
+type reactiveRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f reactiveRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestUsageGetUsesScopedClientAndCapturesStatus(t *testing.T) {
+	called := false
+	client := &http.Client{Transport: reactiveRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		called = true
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": []string{"120"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":"rate"}`)),
+			Request:    r,
+		}, nil
+	})}
+	ctx, cap := withUsageResponseCapture(withUsageClient(context.Background(), client))
+	status, _, _, err := usageGet(ctx, "http://usage.invalid/test", nil)
+	if err != nil {
+		t.Fatalf("usageGet: %v", err)
+	}
+	if !called {
+		t.Fatal("scoped client transport was not called")
+	}
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("status=%d", status)
+	}
+	if cap.status != http.StatusTooManyRequests || cap.retryAfter != "120" {
+		t.Fatalf("capture = %+v", cap)
+	}
+}
+
+func TestReactiveAdapterOpenCodeGoAuthAndServerErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		wantAuth bool
+	}{
+		{"401", http.StatusUnauthorized, true},
+		{"403", http.StatusForbidden, true},
+		{"500", http.StatusInternalServerError, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, repo, cleanup := newReactiveAdapterEnv(t)
+			defer cleanup()
+			id := "ocg-" + tc.name
+			if err := repo.CreateProviderConnectionFull(context.Background(), id, "opencode-go", "apikey", "Go", nil,
+				`{"apiKey":"sk-ocg-test"}`); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			reactiveObsMu.Lock()
+			delete(reactiveObs, "opencode-go:"+id)
+			reactiveObsMu.Unlock()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"error":"bad"}`))
+			}))
+			defer srv.Close()
+			old := openCodeGoUsageURL
+			openCodeGoUsageURL = srv.URL
+			defer func() { openCodeGoUsageURL = old }()
+
+			d := NewDashboardReactiveDeps(h)
+			cfg := schedule.Config{Connections: map[string]bool{id: true}}
+			state, did, err := d.ReactiveTick(context.Background(), "opencode-go", id, cfg, schedule.ReactiveState{}, func(context.Context, string, string) error {
+				t.Fatal("must not ping on error")
+				return nil
+			})
+			if did || err == nil {
+				t.Fatalf("did=%v err=%v", did, err)
+			}
+			if tc.wantAuth != errors.Is(err, errReactiveAuthExpired) {
+				t.Fatalf("err=%v auth=%v wantAuth=%v", err, errors.Is(err, errReactiveAuthExpired), tc.wantAuth)
+			}
+			if state.FailedAt == "" {
+				t.Fatal("failure cooldown not set")
 			}
 		})
 	}

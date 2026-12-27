@@ -37,6 +37,13 @@ const (
 	// /chat/completions keeps the request on the lane the plain body below is
 	// shaped for, so no Claude-format conversion is needed.
 	CommandCodeGoatPingModel = "deepseek/deepseek-v4.1-flash"
+	// Fork additions: request-anchored 5h windows on the other connected
+	// providers. Each model is the cheapest paid model that counts toward the
+	// provider's own 5h window (no keyless `-free` gates).
+	OpenCodeGoPingModel  = "glm-5.3-flash"
+	KimiPingModel        = "kimi-for-coding"
+	AntigravityPingModel = "gemini-3.8-flash"
+	OpenKodoPingModel    = "deepseek-v4.1-flash-economy"
 
 	// PingText is the prompt every ping sends. Upstream sends "hi" for both
 	// providers, and the Codex instructions line ("Reply with OK.") rides along
@@ -95,23 +102,73 @@ func buildPingBody(provider, model string) ([]byte, error) {
 	if provider == "codex" {
 		return CodexPingBody(model)
 	}
-	return json.Marshal(map[string]any{
+	payload := map[string]any{
 		"model":      model,
 		"max_tokens": PingMaxTokens,
 		"stream":     false,
 		"messages": []map[string]any{
 			{"role": "user", "content": PingText},
 		},
-	})
+	}
+	// Providers whose 5h window is request-anchored still reason by default;
+	// pin the ping to the lowest effort each selected model accepts so the
+	// window starts without spending reasoning tokens.
+	if effort := minimalPingEffort(provider, model); effort != "" {
+		payload["reasoning_effort"] = effort
+	}
+	return json.Marshal(payload)
+}
+
+// minimalPingEffort returns the lowest effort the ping model accepts. Each
+// value is the floor published by that provider's feed: OpenCode Go's
+// OpenCode Go's glm-5.3-flash, Kimi and Antigravity always reason and start at
+// "low"; OpenKodo's economy flash can disable thinking with "none".
+func minimalPingEffort(provider, _ string) string {
+	switch ResolveAutoPingProvider(provider) {
+	case "opencode-go":
+		return "low"
+	case "kimi":
+		return "low"
+	case "antigravity":
+		return "low"
+	case "openkodo":
+		return "none"
+	default:
+		return ""
+	}
+}
+
+// ResolveAutoPingProvider maps auto-ping provider aliases to their canonical id.
+func ResolveAutoPingProvider(provider string) string {
+	switch provider {
+	case "ocg":
+		return "opencode-go"
+	case "kimi-coding":
+		return "kimi"
+	case "ag":
+		return "antigravity"
+	case "okdo":
+		return "openkodo"
+	default:
+		return provider
+	}
 }
 
 // PingModel returns the lightweight model one provider's ping uses.
 func PingModel(provider string) string {
-	switch provider {
+	switch ResolveAutoPingProvider(provider) {
 	case "codex":
 		return CodexPingModel
 	case "commandcode-goat":
 		return CommandCodeGoatPingModel
+	case "opencode-go":
+		return OpenCodeGoPingModel
+	case "kimi":
+		return KimiPingModel
+	case "antigravity":
+		return AntigravityPingModel
+	case "openkodo":
+		return OpenKodoPingModel
 	default:
 		return ClaudePingModel
 	}
@@ -154,8 +211,32 @@ func PingConnection(ctx context.Context, chatH *chat.ChatHandler, provider, conn
 	if err != nil {
 		return fmt.Errorf("build ping body: %w", err)
 	}
+	target, err := pingTargetProvider(chatH, provider, connectionID)
+	if err != nil {
+		return err
+	}
+	return chatH.PingConnection(ctx, target, model, connectionID, body)
+}
 
-	return chatH.PingConnection(ctx, provider, model, connectionID, body)
+// pingTargetProvider returns the provider id stored on the connection row.
+// Alias-stored rows (okdo/ocg/ag/kimi-coding) resolve to the same canonical
+// auto-ping provider, but the chat lane's connection check compares the row's
+// exact provider id, so the ping must pass that stored spelling.
+func pingTargetProvider(chatH *chat.ChatHandler, provider, connectionID string) (string, error) {
+	if chatH == nil || chatH.Repo == nil {
+		return provider, nil
+	}
+	conn, err := chatH.Repo.GetProviderConnectionByID(connectionID)
+	if err != nil {
+		return "", err
+	}
+	if conn == nil {
+		return provider, nil
+	}
+	if ResolveAutoPingProvider(conn.Provider) != ResolveAutoPingProvider(provider) {
+		return "", fmt.Errorf("connection %s belongs to provider %s, not %s", connectionID, conn.Provider, provider)
+	}
+	return conn.Provider, nil
 }
 
 // SettingsReader reads the settings blob as the dashboard stores it.

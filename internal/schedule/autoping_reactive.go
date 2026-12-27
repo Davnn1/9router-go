@@ -59,7 +59,7 @@ func (c *manualClock) Now() time.Time         { c.mu.Lock(); defer c.mu.Unlock()
 func (c *manualClock) Set(t time.Time)        { c.mu.Lock(); defer c.mu.Unlock(); c.t = t }
 
 // reactiveProviders are the providers carrying a reactive auto-ping contract.
-var reactiveProviders = []string{"claude", "codex"}
+var reactiveProviders = []string{"claude", "codex", "opencode-go", "kimi", "antigravity", "openkodo"}
 
 // reactiveTick runs one reactive pass over every opted-in connection.
 func (s *Scheduler) reactiveTick(ctx context.Context) []error {

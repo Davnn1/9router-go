@@ -24,11 +24,30 @@ export function isAmbiguousPlan(raw: unknown): boolean {
   return (raw as { planAmbiguous?: unknown } | undefined)?.planAmbiguous === true
 }
 
-// Auto-ping was oauth-only because claude and codex are. Command Code
-// authenticates with a bearer key, so its row is eligible without oauth.
+// Auto-ping providers with a request-anchored 5h window. OAuth lanes (claude,
+// codex, kimi, antigravity) need an OAuth connection; API-key lanes
+// (commandcode-goat, opencode-go, openkodo) work with a stored key.
+const AUTO_PING_CANONICAL: Record<string, string> = {
+  ocg: 'opencode-go',
+  okdo: 'openkodo',
+  'kimi-coding': 'kimi',
+  ag: 'antigravity',
+}
+
+export function canonicalAutoPingProvider(provider: string): string {
+  return AUTO_PING_CANONICAL[provider] ?? provider
+}
+
 export function supportsAutoPing(conn: ProviderConnectionLike): boolean {
-  if (conn.provider === 'commandcode-goat') return true
-  return (conn.provider === 'claude' || conn.provider === 'codex') && conn.authType === 'oauth'
+  const provider = canonicalAutoPingProvider(conn.provider)
+  if (provider === 'commandcode-goat') return true
+  if (provider === 'opencode-go' || provider === 'openkodo') {
+    return conn.authType === 'oauth' || conn.authType === 'apikey' || conn.authType === 'api_key'
+  }
+  return (
+    (provider === 'claude' || provider === 'codex' || provider === 'kimi' || provider === 'antigravity') &&
+    conn.authType === 'oauth'
+  )
 }
 
 export function kiroMethodLabel(conn: ProviderConnectionLike): string {
