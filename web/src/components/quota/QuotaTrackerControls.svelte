@@ -244,7 +244,7 @@ function refreshAll(_force?: boolean) {
         </select>
       {/if}
 
-      <Menu label="Quota tracker actions" triggerIcon="tune" minWidth="17rem">
+      <Menu label="Quota tracker actions" triggerIcon="tune" minWidth="17rem" compact>
         <MenuItem
           label={$emailPrivacy ? 'Show full emails' : 'Mask emails'}
           icon={$emailPrivacy ? 'visibility' : 'visibility_off'}

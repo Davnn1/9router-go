@@ -166,6 +166,24 @@
   $effect(() => {
     if (open && panel) place()
   })
+
+  // The row variant matches the compact filter controls beside it (Quota
+  // Tracker), while the default trigger stays the standalone emphasised menu.
+  function triggerClasses(): string {
+    const focus = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 disabled:opacity-50'
+    if (fullWidth) {
+      return `inline-flex w-full items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 text-sm font-medium text-text-main shadow-sm transition-colors hover:bg-surface-2 ${focus}`
+    }
+    if (iconOnly) {
+      return compact
+        ? `w-9 size-9 justify-center rounded-lg bg-transparent p-0 shadow-none transition-colors hover:bg-surface-2 ${focus}`
+        : `inline-flex w-9 justify-center bg-transparent px-0 py-0 shadow-none transition-colors hover:bg-surface-2 ${focus}`
+    }
+    if (compact) {
+      return `inline-flex h-11 sm:h-8 items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-surface-2 px-2 text-xs text-text-main transition-colors hover:bg-surface-3 ${focus}`
+    }
+    return `inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text-main shadow-sm transition-colors hover:bg-surface-2 sm:px-3 sm:text-sm ${focus}`
+  }
 </script>
 
 <div class="relative shrink-0 {fullWidth ? 'w-full' : ''}">
@@ -186,15 +204,12 @@
         void toggle()
       }
     }}
-    class="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text-main shadow-sm transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 disabled:opacity-50 sm:px-3 sm:text-sm {fullWidth
-      ? 'w-full justify-center py-2.5 text-sm'
-      : iconOnly
-        ? compact
-          ? 'size-9 justify-center rounded-lg bg-transparent p-0 shadow-none sm:px-0'
-          : 'w-9 justify-center bg-transparent px-0 py-0 shadow-none'
-        : ''}"
+    class={triggerClasses()}
   >
-    <span class="material-symbols-outlined text-[18px] text-text-muted" aria-hidden="true">
+    <span
+      class="material-symbols-outlined {compact && !iconOnly ? 'text-[14px]' : 'text-[18px]'} text-text-muted"
+      aria-hidden="true"
+    >
       {triggerIcon}
     </span>
     {#if !hideLabel}
@@ -203,7 +218,10 @@
            there, and an unlabelled glyph there would be a bare tap target. -->
       <span class={fullWidth ? '' : 'hidden sm:inline'}>Menu</span>
       {#if !fullWidth}
-        <span class="material-symbols-outlined text-[16px] text-text-muted" aria-hidden="true">
+        <span
+          class="material-symbols-outlined {compact && !iconOnly ? 'text-[14px]' : 'text-[16px]'} text-text-muted"
+          aria-hidden="true"
+        >
           expand_more
         </span>
       {/if}
