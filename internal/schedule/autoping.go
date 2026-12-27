@@ -40,7 +40,7 @@ const (
 	// Fork additions: request-anchored 5h windows on the other connected
 	// providers. Each model is the cheapest paid model that counts toward the
 	// provider's own 5h window (no keyless `-free` gates).
-	OpenCodeGoPingModel  = "glm-5.3-flash"
+	OpenCodeGoPingModel  = "deepseek-v4.1-flash"
 	KimiPingModel        = "kimi-for-coding"
 	AntigravityPingModel = "gemini-3.8-flash"
 	OpenKodoPingModel    = "deepseek-v4.1-flash-economy"
@@ -121,8 +121,8 @@ func buildPingBody(provider, model string) ([]byte, error) {
 
 // minimalPingEffort returns the lowest effort the ping model accepts. Each
 // value is the floor published by that provider's feed: OpenCode Go's
-// OpenCode Go's glm-5.3-flash, Kimi and Antigravity always reason and start at
-// "low"; OpenKodo's economy flash can disable thinking with "none".
+// OpenCode Go's deepseek-v4.1-flash, Kimi and Antigravity always reason and
+// start at "low"; OpenKodo's economy flash can disable thinking with "none".
 func minimalPingEffort(provider, _ string) string {
 	switch ResolveAutoPingProvider(provider) {
 	case "opencode-go":
