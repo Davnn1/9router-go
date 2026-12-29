@@ -26,12 +26,12 @@ import (
 // (src/shared/constants/config.js:66-93).
 //
 // claude: "claude-haiku-4-5-20251001", one token.
-// codex:  "gpt-5.6-terra" — the lightweight model the upstream comment names
+// codex:  "gpt-6-luna" — the cheapest Codex model the ChatGPT accounts can
 //
-//	for the Codex 5h reset window.
+//	actually call; gpt-5.6-terra is rejected as model_not_in_accessible_catalog.
 const (
 	ClaudePingModel = "claude-haiku-4-5-20251001"
-	CodexPingModel  = "gpt-5.6-terra"
+	CodexPingModel  = "gpt-6-luna"
 	// CommandCodeGoatPingModel is the cheapest model the Command Code Provider
 	// API serves on its OpenAI lane. The ping only needs one token; a model on
 	// /chat/completions keeps the request on the lane the plain body below is
@@ -69,7 +69,7 @@ const (
 //   - `reasoning: {effort:"none"}` suppresses reasoning tokens. Without it the
 //     model runs its default effort, and max_tokens is stripped before the
 //     request leaves (codex_token_params.go), so the ping's output is
-//     unbounded as well as expensive. gpt-5.6-terra at default effort can cost
+//     unbounded as well as expensive. gpt-6-luna at default effort can cost
 //     10-50x what a one-token ping should.
 //   - `instructions` is carried through by buildResponsesBody
 //     (internal/proxy/executor/transform.go) into the Responses `instructions`
