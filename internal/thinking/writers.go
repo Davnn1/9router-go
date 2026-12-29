@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// applyFormat ports applyFormat: one dialect out. none on a model that
-// cannot disable clamps to level minimal before the writer runs.
 func applyFormat(fmt string, body map[string]any, cfg *Intent, caps providers.Capabilities, supported []string, display string, provider, model string) {
 	// supported is an empty (non-nil) set when the model reasons but publishes
 	// no discrete levels. Writing a guessed effort there sends a level the
@@ -40,9 +38,6 @@ func applyFormat(fmt string, body map[string]any, cfg *Intent, caps providers.Ca
 	})
 }
 
-// knownLevel maps a level the client made up to medium and leaves a level the
-// effort dialects know alone. It is the clamp for a format whose level set is
-// wider than the registry's picker entries.
 func knownLevel(level string) string {
 	if KnownEffort(level) {
 		return strings.ToLower(strings.TrimSpace(level))
@@ -50,9 +45,6 @@ func knownLevel(level string) string {
 	return "medium"
 }
 
-// levelFor emits a level the target accepts. An unknown level becomes medium,
-// and a level the model does not advertise falls back to the closest one it
-// does — a provider answers a level outside its enum with a 400.
 func levelFor(level string, supported []string) string {
 	if level == "max" || level == "ultra" {
 		return NormalizeOpenAILevel(level, supported)
@@ -103,9 +95,6 @@ func withDisplay(thinking map[string]any, display string) map[string]any {
 	return thinking
 }
 
-// normalizeDisplay resolves the client's display value to the two the wire
-// accepts (summarized | omitted). An unknown value defaults to summarized,
-// the Anthropic default for a thinking block.
 func normalizeDisplay(display string) string {
 	norm := strings.ToLower(strings.TrimSpace(display))
 	switch norm {
@@ -127,9 +116,6 @@ func containsLevel(levels []string, want string) bool {
 	return false
 }
 
-// openAILevelFor resolves a level for the OpenAI and OpenAI Responses wires,
-// which reject the literal "auto". "auto" resolves to "high"; every other
-// level is handled by levelFor.
 func openAILevelFor(level string, supported []string) string {
 	if level == "auto" {
 		return "high"

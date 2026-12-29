@@ -1,9 +1,7 @@
 package executor
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-
+	"9router/proxy/internal/keyedhash"
 	"9router/proxy/internal/providers"
 )
 
@@ -190,8 +188,6 @@ func convertToolChoiceToClaude(tc any) any {
 	}
 }
 
-// hasClaudeTools reports whether the body still declares at least one tool.
-// A policy about calling tools is meaningless without any.
 func hasClaudeTools(reqMap map[string]any) bool {
 	tools, ok := reqMap["tools"].([]any)
 	return ok && len(tools) > 0
@@ -235,8 +231,7 @@ func sanitizeToolUseID(id string, mapping map[string]string) string {
 		mapping[id] = id
 		return id
 	}
-	sum := sha256.Sum256([]byte(id))
-	newID := "toolu_" + hex.EncodeToString(sum[:])[:24]
+	newID := "toolu_" + keyedhash.StableHex([]byte(id))[:24]
 	mapping[id] = newID
 	return newID
 }

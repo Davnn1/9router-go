@@ -12,6 +12,13 @@
   import type { Combo, ComboRulesPreview, ModelCaps, SmartRule } from '../../api/client'
   import { api } from '../../api/client'
   import { getModelCaps } from '../../lib/models'
+  import {
+    applyComboModelThinking,
+    canEditComboThinking,
+    comboThinkingLevels,
+    hasComboModelTier,
+    parseComboModelThinking,
+  } from './comboThinking'
   import Button from '../../lib/ui/Button.svelte'
   import Input from '../../lib/ui/Input.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
@@ -95,60 +102,17 @@
   let draggedIdx = $state<number | null>(null)
   let dragOverIdx = $state<number | null>(null)
 
-  // A per-member "(level)" suffix is the gateway's existing thinking intent:
-  // the suffix wins over the client's reasoning_effort for that member only.
-  // Keeping it in the model string means the stored combo schema does not
-  // change, and a combo without a suffix keeps inheriting the composer level.
-  let capsByProvider = $state<Record<string, Record<string, ModelCaps>>>({})
-  const capsLoading = new Set<string>()
-
   // Thinking levels are a property of the model, not a fixed list: Gemini
   // offers low/medium/high, Claude adds max, DeepSeek folds low/med to high,
   // and a model without reasoning has no levels at all. The caps endpoint is
   // the same one the provider page uses, so the combo selector cannot drift
   // from the model picker.
-  $effect(() => {
-    const prefixes = new Set(
-      models
-        .map((model) => model.split('/')[0]?.trim())
-        .filter((prefix): prefix is string => Boolean(prefix)),
-    )
-    for (const prefix of prefixes) {
-      if (capsByProvider[prefix] || capsLoading.has(prefix)) continue
-      capsLoading.add(prefix)
-      void api
-        .getModelCaps(prefix)
-        .then((res) => {
-          const caps = res.caps || {}
-          // An empty answer is not a cache hit: leaving the entry unset lets
-          // the next open retry instead of pinning every member to "no think".
-          if (Object.keys(caps).length === 0) return
-          capsByProvider = { ...capsByProvider, [prefix]: caps }
-        })
-        .catch(() => {})
-        .finally(() => capsLoading.delete(prefix))
-    }
-  })
-
-  function capsFor(model: string): ModelCaps | undefined {
-    // The caps endpoint keys rows by the provider-local model id, while a
-    // combo member carries the provider prefix ("xmtp/mimo-v2.6-flash"). Strip
-    // exactly the first segment; an id that itself contains a slash
-    // ("tokenrouter/google/gemini-3.8-flash") keeps the rest intact.
-    const slash = model.indexOf('/')
-    if (slash <= 0) return undefined
-    const prefix = model.slice(0, slash)
-    const base = thinkingParts(model).base
-    const bare = base.startsWith(prefix + '/') ? base.slice(slash + 1) : base
-    return capsByProvider[prefix]?.[bare]
-  }
-
   function thinkingLevelsFor(model: string): string[] {
     // An id that already names its tier (gemini-4-neon-medium, ...-high) has
     // fixed the tier. A "(level)" suffix on top of it is not a level the
     // Antigravity translator can apply, so do not offer one.
     if (isTierFixedModel(thinkingParts(model).base)) return []
-    const caps = capsFor(model)
+    const caps = capsForModel(model)
     // An answered caps row is authoritative even when the list is empty: an
     // empty set means "thinking is on, but the provider publishes no discrete
     // levels" (Kimi highspeed twins, MiMo on some lanes). Falling through to
@@ -238,28 +202,16 @@
     const { base, level } = thinkingParts(model)
     if (!level) return ''
     if (isTierFixedModel(base)) return 'The tier is fixed by the model id; this pin is ignored.'
-    const levels = capsFor(model)?.thinkingLevels
-    if (!levels) return ''
+    const rawLevels = capsForModel(model)?.thinkingLevels
+    if (!rawLevels) return ''
+    const levels = comboThinkingLevels(rawLevels)
     if (levels.length === 0) return `This model publishes no effort levels; the (${level}) pin is dropped and its own default applies.`
     if (levels.includes(level)) return ''
     return `This model does not serve "${level}"; the request will carry "${clampedPreview(level, levels)}".`
   }
 
   function thinkingParts(model: string): { base: string; level: string } {
-    const match = /^(.*)\(([^()]+)\)$/.exec(model)
-    if (!match) return { base: model, level: '' }
-    return { base: match[1], level: match[2].toLowerCase() }
-  }
-
-  function thinkingLevelOf(model: string): string {
-    return thinkingParts(model).level
-  }
-
-  function setThinkingLevel(idx: number, level: string) {
-    const arr = [...models]
-    const base = thinkingParts(arr[idx]).base
-    arr[idx] = level ? `${base}(${level})` : base
-    onUpdateModels(arr)
+    return parseComboModelThinking(model)
   }
 
   // Smart rules. The modal is remounted per open (the {#key} block in
@@ -348,6 +300,57 @@
   let sortKey = $state<ComboSortKey>('manual')
   let sortNote = $state('')
   let modelMeta = $state<ModelMetaMap | null>(null)
+  type CapsState =
+    | { status: 'loading' }
+    | { status: 'error' }
+    | { status: 'ready'; caps: Record<string, ModelCaps> }
+  let thinkingCaps = $state<Record<string, CapsState>>({})
+
+  function modelParts(model: string): { provider: string; id: string } | null {
+    const base = parseComboModelThinking(model).base
+    const slash = base.indexOf('/')
+    return slash > 0 ? { provider: base.slice(0, slash), id: base.slice(slash + 1) } : null
+  }
+
+  async function loadThinkingCaps(provider: string) {
+    thinkingCaps[provider] = { status: 'loading' }
+    try {
+      const result = await api.getModelCaps(provider)
+      thinkingCaps[provider] = { status: 'ready', caps: result.caps }
+    } catch {
+      thinkingCaps[provider] = { status: 'error' }
+    }
+  }
+
+  $effect(() => {
+    if (!isOpen) return
+    for (const model of models) {
+      const parts = modelParts(model)
+      if (parts && !(parts.provider in thinkingCaps)) void loadThinkingCaps(parts.provider)
+    }
+  })
+
+  function capsForModel(model: string): ModelCaps | undefined {
+    const parts = modelParts(model)
+    if (!parts) return undefined
+    const state = thinkingCaps[parts.provider]
+    return state?.status === 'ready' ? state.caps[parts.id] : undefined
+  }
+
+  function capsStatus(model: string): 'loading' | 'error' | 'unavailable' | 'ready' {
+    const parts = modelParts(model)
+    if (!parts) return 'unavailable'
+    const state = thinkingCaps[parts.provider]
+    if (!state || state.status === 'loading') return 'loading'
+    if (state.status === 'error') return 'error'
+    return state.caps[parts.id] ? 'ready' : 'unavailable'
+  }
+
+  function updateThinking(idx: number, model: string, level: string) {
+    const updated = [...models]
+    updated[idx] = applyComboModelThinking(model, level)
+    onUpdateModels(updated)
+  }
 
   // Draft model testing state
   let isTestingDraft = $state(false)
@@ -879,10 +882,13 @@
       {:else}
         <div class="flex flex-col gap-1 max-h-[55vh] overflow-y-auto sm:max-h-[350px]">
           {#each models as model, idx}
-            {@const caps = getModelCaps(thinkingParts(model).base)}
-            {@const levels = thinkingLevelsFor(model)}
+            {@const parsedThinking = parseComboModelThinking(model)}
+            {@const caps = getModelCaps(parsedThinking.base)}
+            {@const levels = comboThinkingLevels(thinkingLevelsFor(model))}
+            {@const status = capsStatus(model)}
+            {@const parts = modelParts(model)}
             <div
-              class="group flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 transition-colors {draggedIdx === idx ? 'opacity-40 bg-brand-500/10' : dragOverIdx === idx ? 'border-2 border-brand-500 bg-brand-500/5' : 'bg-black/[0.02] hover:bg-black/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.04]'}"
+              class="group flex min-w-0 flex-wrap items-center gap-1.5 rounded-md px-2 py-1 transition-colors {draggedIdx === idx ? 'opacity-40 bg-brand-500/10' : dragOverIdx === idx ? 'border-2 border-brand-500 bg-brand-500/5' : 'bg-black/[0.02] hover:bg-black/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.04]'}"
               draggable="true"
               ondragstart={(e) => handleDragStart(e, idx)}
               ondragover={(e) => handleDragOver(e, idx)}
@@ -901,13 +907,13 @@
                     if (e.key === 'Enter') commitEdit(idx)
                     if (e.key === 'Escape') editingIdx = null
                   }}
-                  class="min-w-0 flex-1 rounded border border-brand-500/40 bg-white px-1.5 py-0.5 font-mono text-xs text-text-main outline-none dark:bg-black/20"
+                  class="min-w-0 flex-1 basis-[65%] rounded border border-brand-500/40 bg-surface px-1.5 py-0.5 font-mono text-xs text-text-main outline-none"
                 />
               {:else}
                 {@const res = draftTestResults[model]}
                 {@const isModelActive = isTestingDraft && draftActiveModel === model}
                 <div
-                  class="min-w-0 flex-1 cursor-text truncate rounded px-1.5 py-0.5 font-mono text-xs text-text-main hover:bg-black/5 dark:hover:bg-white/5"
+                  class="min-w-0 flex-1 basis-[65%] cursor-text rounded px-1.5 py-0.5 font-mono text-xs text-text-main hover:bg-surface-3"
                   onclick={() => startEdit(idx, model)}
                   onkeydown={(e) => e.key === 'Enter' && startEdit(idx, model)}
                   role="textbox"
@@ -915,7 +921,7 @@
                   title="Click to edit"
                 >
                   <code
-                    class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs transition-colors {res ? (res.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium' : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 font-medium') : 'border-transparent bg-transparent text-text-main'}"
+                    class="inline-flex max-w-full min-w-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs transition-colors {res ? (res.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium' : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 font-medium') : 'border-transparent bg-transparent text-text-main'}"
                     title={res ? (res.ok ? `Alive · ${res.latencyMs}ms` : `Dead · ${res.error || 'Failed'}`) : isModelActive ? 'Testing...' : 'Click to edit'}
                   >
                     {#if isModelActive}
@@ -925,38 +931,49 @@
                         {res.ok ? 'check_circle' : 'cancel'}
                       </span>
                     {/if}
-                    <span>{model}</span>
+                    <span class="min-w-0 [overflow-wrap:anywhere]">{model}</span>
                     {#if res?.ok}
                       <span class="text-[10px] opacity-75 font-sans font-normal">{res.latencyMs}ms</span>
                     {/if}
                   </code>
                 </div>
               {/if}
-              {#if levels.length > 0}
-                <select
-                  value={thinkingLevelOf(model)}
-                  onchange={(e) => setThinkingLevel(idx, e.currentTarget.value)}
-                  class="shrink-0 rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-main focus:outline-none focus:border-brand-500 cursor-pointer"
-                  title="Inherit follows the level the request carries (clamped per model). A pin overrides the request body."
-                >
-                  <option value="">Inherit (follow request)</option>
-                  {#each levels as level (level)}
-                    <option value={level}>{level === 'none' ? 'Thinking: off' : `Pin: ${level}`}</option>
-                  {/each}
-                  {#if thinkingLevelOf(model) && !levels.includes(thinkingLevelOf(model))}
-                    <option value={thinkingLevelOf(model)}>Pin: {thinkingLevelOf(model)}</option>
-                  {/if}
-                </select>
-              {:else if isTierFixedModel(thinkingParts(model).base)}
+              {#if isTierFixedModel(parsedThinking.base)}
                 <span
                   class="shrink-0 rounded border border-border/60 px-1 py-0.5 text-[10px] text-text-muted"
                   title="The thinking tier is fixed by this model id; choose the family id if you need a level picker"
                 >tier fixed</span>
-              {:else if capsFor(model)?.reasoning}
+              {:else if levels.length > 0 && canEditComboThinking(model)}
+                <select
+                  aria-label="Thinking level for {model}"
+                  value={parsedThinking.level}
+                  onchange={(e) => updateThinking(idx, model, e.currentTarget.value)}
+                  class="max-w-full rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] text-text-main focus:border-brand-500 focus:outline-none cursor-pointer"
+                >
+                  {#if hasComboModelTier(model)}
+                    <option value="">Tier only (client thinking not inherited)</option>
+                  {:else}
+                    <option value="">Thinking: Inherit</option>
+                  {/if}
+                  <option value="auto">Thinking: Auto</option>
+                  {#if parsedThinking.level && parsedThinking.level !== 'auto' && !levels.includes(parsedThinking.level)}
+                    <option value={parsedThinking.level} disabled>Current: {parsedThinking.level}</option>
+                  {/if}
+                  {#each levels as level (level)}
+                    <option value={level}>Thinking: {level}</option>
+                  {/each}
+                </select>
+              {:else if status === 'error' && parts}
+                <button type="button" onclick={() => loadThinkingCaps(parts.provider)} class="shrink-0 text-[10px] text-brand-500 underline" aria-label="Retry thinking capabilities for {model}">Retry thinking capabilities</button>
+              {:else if status === 'loading'}
+                <span class="shrink-0 text-[10px] text-text-muted">Loading thinking capabilities…</span>
+              {:else if caps.reasoning}
                 <span
                   class="shrink-0 rounded border border-border/60 px-1 py-0.5 text-[10px] text-text-muted"
                   title="Thinking is on, but the provider publishes no discrete levels; the model default applies"
                 >Think: auto</span>
+              {:else if status === 'unavailable'}
+                <span class="shrink-0 text-[10px] text-text-muted" title="This model is absent from the provider capability catalog">Thinking capabilities unavailable</span>
               {:else}
                 <span
                   class="shrink-0 rounded border border-border/60 px-1 py-0.5 text-[10px] text-text-muted/70"
@@ -974,7 +991,7 @@
                   <Eye class="w-3 h-3 text-blue-500" />
                 </span>
               {/if}
-              {#if caps.reasoning}
+              {#if caps.reasoning || levels.length > 0}
                 <span class="inline-flex shrink-0" title="Reasoning — Supports reasoning / thinking">
                   <Brain class="w-3 h-3 text-amber-500" />
                 </span>

@@ -255,7 +255,6 @@ func ParseOAuthConnection(data map[string]any) *OAuthConnectionData {
 	}
 }
 
-// IsExpired checks if the OAuth token is expired or will expire within 60 seconds.
 func (o *OAuthConnectionData) IsExpired() bool {
 	if o.ExpiresAt == "" {
 		return false
@@ -267,7 +266,6 @@ func (o *OAuthConnectionData) IsExpired() bool {
 	return time.Now().After(exp.Add(-60 * time.Second))
 }
 
-// BuildRefreshPayload builds the URL-encoded form body for a token refresh request.
 func (c *OAuthClientConfig) BuildRefreshPayload(refreshToken string) string {
 	return url.Values{
 		"client_id":     {c.ClientID},
@@ -289,7 +287,6 @@ func ParseRefreshResponse(body []byte) (*OAuthTokenResponse, error) {
 	return &resp, nil
 }
 
-// BuildConnectionUpdate builds a partial ConnectionData map for DB update.
 func (r *OAuthTokenResponse) BuildConnectionUpdate() map[string]any {
 	update := map[string]any{
 		"accessToken": r.AccessToken,
