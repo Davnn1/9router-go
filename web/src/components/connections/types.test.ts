@@ -107,6 +107,7 @@ describe('getIconPath', () => {
     expect(getIconPath('zcode')).toBe('/providers/glm.png')
     // Qoder Teams ships no artwork of its own; it reuses qoder-cn.png.
     expect(getIconPath('qoder-team')).toBe('/providers/qoder-cn.png')
+    expect(getIconPath('atlara')).toBe('/providers/oai-cc.png')
     expect(getIconPath('qdteam')).toBe('/providers/qoder-cn.png')
   })
 

@@ -95,6 +95,9 @@ const ICON_ALIASES: Record<string, string> = {
   // no separate artwork: it wears the Qoder mark so the tile does not 404.
   'qoder-team': 'qoder-cn',
   'qdteam': 'qoder-cn',
+  // Atlara ships no artwork in the catalog; fall back to the generic OpenAI
+  // glyph instead of requesting a file that never exists (browser 404 noise).
+  'atlara': 'oai-cc',
 }
 
 export function getIconPath(id?: string | null, apiType?: string): string {
